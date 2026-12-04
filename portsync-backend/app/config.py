@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     app_version: str = "0.2.0"
     api_v1_prefix: str = "/api/v1"
     simulation_source: Literal["SIMULATED"] = "SIMULATED"
+    environment: str = "development"
+    log_level: str = "INFO"
 
     host: str = "127.0.0.1"
     port: int = 8000

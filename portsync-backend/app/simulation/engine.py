@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from typing import Literal
 
 import simpy
@@ -25,7 +26,18 @@ from app.schemas.entities import (
     Warehouse,
 )
 from app.schemas.simulation import SimulationState
+from app.simulation.kpis import (
+    MAX_SAMPLES,
+    SAMPLE_INTERVAL_MIN,
+    Accrual,
+    AnalyticsSample,
+    compute_kpis,
+    dock_occupancy_pct,
+    record_accrual,
+    vehicle_utilization_pct,
+)
 from app.simulation.layout import BERTH_X, ROAD_LOOP
+from app.simulation.poses import TwinPoseBundle, compute_twin_poses
 from app.simulation.scenario import SCENARIO_SEED, ScenarioBundle, build_scenario
 
 ACTIVE_BERTH_STATUSES = frozenset({"Arrived", "Berthed", "Loading"})
@@ -214,6 +226,11 @@ class PortSimulationEngine:
         self.state_version = 0
         self.committed_crane_ship: dict[str, str] = {}
         self.active_truck_jobs: dict[str, dict[str, str]] = {}
+        self.manual_assignments: set[tuple[str, str]] = set()
+        self.road_congestion_factor: float = 1.0
+        self.accrual: Accrual = Accrual()
+        self.samples: list[AnalyticsSample] = []
+        self._last_sample_t: float = float("-inf")
         self.env: simpy.Environment
         self.berth_resources: dict[str, simpy.Resource] = {}
         self.bundle: ScenarioBundle
@@ -341,6 +358,11 @@ class PortSimulationEngine:
         self.state_version = 0
         self.committed_crane_ship = {}
         self.active_truck_jobs = {}
+        self.manual_assignments = set()
+        self.road_congestion_factor = 1.0
+        self.accrual = Accrual()
+        self.samples = []
+        self._last_sample_t = float("-inf")
         self.mode = "running"
         self.speed = settings.default_speed
         self.env = simpy.Environment(initial_time=0.0)
@@ -349,6 +371,41 @@ class PortSimulationEngine:
         self._register_simpy_processes()
         self.events = self._seed_events(self.bundle.ships, self.bundle.cranes)
         return self.snapshot()
+
+    def clone(self) -> PortSimulationEngine:
+        """Create an isolated deep copy of this engine at its exact current sim_time."""
+        copy_eng = PortSimulationEngine.__new__(PortSimulationEngine)
+        copy_eng.session_id = f"{self.session_id}-clone"
+        copy_eng.seed = self.seed
+        copy_eng.scenario_id = self.scenario_id
+        copy_eng.speed = self.speed
+        copy_eng.mode = self.mode
+        copy_eng._event_seq = self._event_seq
+        copy_eng.state_version = self.state_version
+        copy_eng.committed_crane_ship = deepcopy(self.committed_crane_ship)
+        copy_eng.active_truck_jobs = deepcopy(self.active_truck_jobs)
+        copy_eng.manual_assignments = set(self.manual_assignments)
+        copy_eng.road_congestion_factor = self.road_congestion_factor
+        copy_eng.accrual = self.accrual.clone()
+        copy_eng.samples = [s.model_copy() for s in self.samples]
+        copy_eng._last_sample_t = self._last_sample_t
+        copy_eng.bundle = ScenarioBundle(
+            ships=[s.model_copy(deep=True) for s in self.bundle.ships],
+            berths=[b.model_copy(deep=True) for b in self.bundle.berths],
+            cranes=[c.model_copy(deep=True) for c in self.bundle.cranes],
+            trucks=[t.model_copy(deep=True) for t in self.bundle.trucks],
+            drivers=[d.model_copy(deep=True) for d in self.bundle.drivers],
+            containers=[c.model_copy(deep=True) for c in self.bundle.containers],
+            warehouses=[w.model_copy(deep=True) for w in self.bundle.warehouses],
+            train=self.bundle.train.model_copy(deep=True),
+        )
+        copy_eng.events = [e.model_copy(deep=True) for e in self.events]
+        copy_eng.env = simpy.Environment(initial_time=self.sim_time)
+        copy_eng.berth_resources = {
+            b.id: simpy.Resource(copy_eng.env, capacity=1)
+            for b in copy_eng.bundle.berths
+        }
+        return copy_eng
 
     def pause(self) -> SimulationState:
         self.mode = "paused"
@@ -377,6 +434,19 @@ class PortSimulationEngine:
                 self.committed_crane_ship.pop(cid, None)
         new_events = self._collect_transition_events(self.bundle, next_bundle, prev_time, target_t)
         self.bundle = next_bundle
+        record_accrual(self.accrual, self.bundle, dt_minutes)
+        if target_t - self._last_sample_t >= SAMPLE_INTERVAL_MIN:
+            self._last_sample_t = target_t
+            kpi_vals = compute_kpis(self.bundle, target_t, self.accrual)
+            sample = AnalyticsSample(
+                t=round(target_t, 4),
+                **kpi_vals.model_dump(),
+                vehicle_utilization=round(vehicle_utilization_pct(self.bundle), 2),
+                dock_occupancy=round(dock_occupancy_pct(self.bundle), 2),
+            )
+            self.samples.append(sample)
+            if len(self.samples) > MAX_SAMPLES:
+                self.samples = self.samples[-MAX_SAMPLES:]
         if new_events:
             self.events = (list(reversed(new_events)) + self.events)[:MAX_EVENTS]
             self.state_version += 1
@@ -629,6 +699,147 @@ class PortSimulationEngine:
         )
         return next((c for c in self.bundle.cranes if c.id == crane_id), target)
 
+    def hold_ship(self, ship_id: str, duration_min: float = 15.0) -> Ship | None:
+        target = next((s for s in self.bundle.ships if s.id == ship_id), None)
+        if target is None:
+            return None
+        if target.status == "Completed":
+            raise ValueError(f"Vessel {ship_id} is already Completed and cannot be placed on hold.")
+        if duration_min <= 0:
+            raise ValueError("Hold duration must be positive.")
+        target.hold_at = round(self.sim_time, 4)
+        target.resume_at = round(self.sim_time + duration_min, 4)
+        target.delayed = True
+        target.delay_min = round(max(target.delay_min, duration_min), 2)
+        self.manual_assignments.add(("ship", ship_id))
+        self._refresh_derived()
+        self.push_event(
+            category="ship",
+            severity="warning",
+            title=f"{target.name} placed on operational hold",
+            detail=f"Hold active for {duration_min:.1f} min until t={target.resume_at:.1f} min.",
+            entity_id=ship_id,
+        )
+        return next((s for s in self.bundle.ships if s.id == ship_id), target)
+
+    def release_ship(self, ship_id: str) -> Ship | None:
+        target = next((s for s in self.bundle.ships if s.id == ship_id), None)
+        if target is None:
+            return None
+        target.hold_at = None
+        target.resume_at = None
+        target.delayed = False
+        target.delay_min = 0.0
+        self._refresh_derived()
+        updated = next((s for s in self.bundle.ships if s.id == ship_id), target)
+        self.push_event(
+            category="ship",
+            severity="success",
+            title=f"{updated.name} hold released",
+            detail=f"Resumed schedule in status '{updated.status}'.",
+            entity_id=ship_id,
+        )
+        return updated
+
+    def driver_job_details(self, driver_id: str) -> dict[str, object] | None:
+        driver = next((d for d in self.bundle.drivers if d.id == driver_id), None)
+        if driver is None:
+            return None
+        truck = (
+            next((t for t in self.bundle.trucks if t.id == driver.assigned_vehicle_id), None)
+            if driver.assigned_vehicle_id
+            else None
+        )
+        job = (
+            dict(self.active_truck_jobs.get(truck.id, {}))
+            if truck is not None
+            else None
+        )
+        workflow_state = "unassigned"
+        if truck is not None:
+            workflow_state = (job or {}).get("driverStatus", "awaiting_acceptance")
+        return {
+            "driver": driver,
+            "truck": truck,
+            "job": job,
+            "workflowState": workflow_state,
+        }
+
+    def accept_driver_job(self, driver_id: str) -> dict[str, object]:
+        driver = next((d for d in self.bundle.drivers if d.id == driver_id), None)
+        if driver is None:
+            raise KeyError(f"Driver {driver_id} not found.")
+        if driver.status != "On Duty":
+            raise ValueError(f"Driver {driver_id} is '{driver.status}' and cannot accept a job.")
+        if not driver.assigned_vehicle_id:
+            raise ValueError(f"Driver {driver_id} is not currently assigned to a tractor.")
+        truck = next((t for t in self.bundle.trucks if t.id == driver.assigned_vehicle_id), None)
+        if truck is None or truck.maintenance:
+            raise ValueError(
+                f"Assigned tractor {driver.assigned_vehicle_id} is unavailable or in maintenance."
+            )
+        job = self.active_truck_jobs.setdefault(
+            truck.id,
+            {
+                "taskId": f"JOB-{truck.id}",
+                "taskLabel": truck.current_job,
+                "targetId": "QUAY",
+            },
+        )
+        job["driverStatus"] = "accepted"
+        base_label = job.get("taskLabel", truck.current_job)
+        if not base_label.startswith("Accepted: "):
+            driver.task = f"Accepted: {base_label}"
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="info",
+            title=f"{driver.name} accepted job on {truck.id}",
+            detail=f"Confirmed dispatch instruction: {base_label}.",
+            entity_id=truck.id,
+        )
+        details = self.driver_job_details(driver_id)
+        assert details is not None
+        return details
+
+    def arrive_driver_job(self, driver_id: str) -> dict[str, object]:
+        driver = next((d for d in self.bundle.drivers if d.id == driver_id), None)
+        if driver is None:
+            raise KeyError(f"Driver {driver_id} not found.")
+        if driver.status != "On Duty":
+            raise ValueError(f"Driver {driver_id} is '{driver.status}' and cannot confirm arrival.")
+        if not driver.assigned_vehicle_id:
+            raise ValueError(f"Driver {driver_id} is not currently assigned to a tractor.")
+        truck = next((t for t in self.bundle.trucks if t.id == driver.assigned_vehicle_id), None)
+        if truck is None or truck.maintenance:
+            raise ValueError(
+                f"Assigned tractor {driver.assigned_vehicle_id} is unavailable or in maintenance."
+            )
+        job = self.active_truck_jobs.setdefault(
+            truck.id,
+            {
+                "taskId": f"JOB-{truck.id}",
+                "taskLabel": truck.current_job,
+                "targetId": "YARD",
+            },
+        )
+        job["driverStatus"] = "arrived"
+        target_id = job.get("targetId", "destination")
+        truck.odometer_km += 2
+        truck.current_job = f"Arrived at {target_id}"
+        driver.task = f"Arrived at {target_id}"
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="success",
+            title=f"{truck.id} arrived at {target_id}",
+            detail=f"Driver {driver.name} completed transfer leg to {target_id}.",
+            entity_id=truck.id,
+        )
+        details = self.driver_job_details(driver_id)
+        assert details is not None
+        return details
+
     def tick_realtime(self, wall_dt_seconds: float) -> tuple[SimulationState, list[PortEvent]]:
         if self.mode != "running":
             return self.snapshot(), []
@@ -790,6 +1001,9 @@ class PortSimulationEngine:
 
         return new_events
 
+    def twin_poses(self) -> TwinPoseBundle:
+        return compute_twin_poses(self.bundle, self.sim_time, self.mode, self.speed)
+
     def snapshot(self) -> SimulationState:
         return SimulationState(
             source=settings.simulation_source,
@@ -798,6 +1012,7 @@ class PortSimulationEngine:
             speed=self.speed,
             seed=self.seed,
             scenario_id=self.scenario_id,
+            state_version=self.state_version,
             ships=self.bundle.ships,
             berths=self.bundle.berths,
             cranes=self.bundle.cranes,
@@ -807,6 +1022,7 @@ class PortSimulationEngine:
             warehouses=self.bundle.warehouses,
             train=self.bundle.train,
             events=self.events,
+            poses=self.twin_poses(),
         )
 
 

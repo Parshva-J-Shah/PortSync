@@ -19,6 +19,7 @@ from app.schemas.entities import (
     Truck,
     Warehouse,
 )
+from app.simulation.poses import TwinPoseBundle
 
 AllowedSpeed = Literal[0.5, 1, 2, 4]
 ControlAction = Literal["start", "play", "pause", "resume", "speed", "step"]
@@ -44,6 +45,7 @@ class SimulationState(CamelModel):
     speed: float
     seed: int
     scenario_id: str
+    state_version: int = 0
     ships: list[Ship]
     berths: list[Berth]
     cranes: list[Crane]
@@ -53,6 +55,7 @@ class SimulationState(CamelModel):
     warehouses: list[Warehouse]
     train: Train
     events: list[PortEvent]
+    poses: TwinPoseBundle | None = None
 
 
 class SimulationControlRequest(CamelModel):

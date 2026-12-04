@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,8 +15,11 @@ from fastapi.responses import JSONResponse
 from app.api.v1.router import api_v1_router
 from app.config import Settings
 from app.config import settings as default_settings
+from app.logging_config import configure_logging
 from app.runtime import BackendRuntime
 from app.schemas.simulation import HealthResponse
+
+logger = logging.getLogger("portsync.api")
 
 
 def create_app(
@@ -25,17 +29,25 @@ def create_app(
     enable_background_ticker: bool = True,
 ) -> FastAPI:
     cfg = custom_settings or default_settings
+    configure_logging(cfg.log_level)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         runtime = BackendRuntime(cfg, db_path=db_path)
         app.state.runtime = runtime
+        logger.info(
+            "PortSync backend initialized (seed=%s, scenario=%s, env=%s)",
+            cfg.default_seed,
+            cfg.default_scenario_id,
+            cfg.environment,
+        )
         if enable_background_ticker:
             await runtime.start_background_loop()
         try:
             yield
         finally:
             await runtime.stop_background_loop()
+            logger.info("PortSync backend shutdown complete.")
 
     app = FastAPI(
         title=cfg.app_name,
@@ -83,6 +95,19 @@ def create_app(
                         f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
                         for err in exc.errors()
                     ),
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled backend error: %s", exc)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "INTERNAL_ERROR",
+                    "message": "Internal server error.",
                 }
             },
         )

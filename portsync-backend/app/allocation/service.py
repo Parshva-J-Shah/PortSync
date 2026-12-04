@@ -42,7 +42,7 @@ from app.allocation.warehouse_allocator import (
 )
 from app.db.repository import SimulationRepository
 from app.schemas.entities import Driver, Truck
-from app.simulation.engine import PortSimulationEngine
+from app.simulation.engine import PortSimulationEngine, derive_entities
 from app.simulation.scenario import ScenarioBundle
 
 MAX_RECOMMENDATION_AGE_MIN = 5.0
@@ -994,6 +994,8 @@ class AllocationService:
                 weights=self.weights,
             )
             container.warehouse_id = wh.id
+            refreshed = derive_entities(bundle, sim_time, committed_cranes)
+            bundle.warehouses = refreshed.warehouses
             score = rec.recommended.total_score if rec.recommended else 0.0
             return score, rec.explanation
 

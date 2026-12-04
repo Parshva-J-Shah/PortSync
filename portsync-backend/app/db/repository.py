@@ -232,3 +232,233 @@ class SimulationRepository:
         if row is None:
             return None
         return json.loads(row["weights_json"])
+
+    def upsert_disruption(
+        self,
+        *,
+        session_id: str,
+        disruption_id: str,
+        dedupe_key: str,
+        disruption_type: str,
+        severity: str,
+        affected_resource_id: str,
+        operational_status: str,
+        detected_at: float,
+        payload: dict[str, Any],
+    ) -> None:
+        serialized = json.dumps(payload, separators=(",", ":"))
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO disruptions (
+                    id, session_id, dedupe_key, disruption_type, severity,
+                    affected_resource_id, operational_status, detected_at, payload_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SIMULATED')
+                ON CONFLICT(id) DO UPDATE SET
+                    severity = excluded.severity,
+                    operational_status = excluded.operational_status,
+                    payload_json = excluded.payload_json;
+                """,
+                (
+                    disruption_id,
+                    session_id,
+                    dedupe_key,
+                    disruption_type,
+                    severity,
+                    affected_resource_id,
+                    operational_status,
+                    detected_at,
+                    serialized,
+                ),
+            )
+
+    def list_disruptions(self, session_id: str) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM disruptions
+                WHERE session_id = ?
+                ORDER BY detected_at DESC, id DESC;
+                """,
+                (session_id,),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def clear_recovery_session(self, session_id: str) -> None:
+        with self.db.session() as conn:
+            conn.execute("DELETE FROM disruptions WHERE session_id = ?;", (session_id,))
+            conn.execute("DELETE FROM recovery_history WHERE session_id = ?;", (session_id,))
+
+    def save_recovery_execution(
+        self,
+        *,
+        session_id: str,
+        execution_id: str,
+        disruption_id: str,
+        plan_id: str,
+        mode: str,
+        executed: bool,
+        sim_time: float,
+        payload: dict[str, Any],
+    ) -> None:
+        serialized = json.dumps(payload, separators=(",", ":"))
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO recovery_history (
+                    id, session_id, disruption_id, plan_id, mode,
+                    executed, sim_time, payload_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SIMULATED');
+                """,
+                (
+                    execution_id,
+                    session_id,
+                    disruption_id,
+                    plan_id,
+                    mode,
+                    1 if executed else 0,
+                    sim_time,
+                    serialized,
+                ),
+            )
+
+    def list_recovery_history(self, session_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM recovery_history
+                WHERE session_id = ?
+                ORDER BY seq DESC
+                LIMIT ?;
+                """,
+                (session_id, limit),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def upsert_alert(
+        self,
+        *,
+        session_id: str,
+        alert_id: str,
+        dedupe_key: str,
+        severity: str,
+        category: str,
+        acknowledged: bool,
+        resolved: bool,
+        sim_time: float,
+        payload: dict[str, Any],
+    ) -> None:
+        serialized = json.dumps(payload, separators=(",", ":"))
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO operational_alerts (
+                    id, session_id, dedupe_key, severity, category,
+                    acknowledged, resolved, sim_time, payload_json, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SIMULATED')
+                ON CONFLICT(id) DO UPDATE SET
+                    severity = excluded.severity,
+                    acknowledged = excluded.acknowledged,
+                    resolved = excluded.resolved,
+                    sim_time = excluded.sim_time,
+                    payload_json = excluded.payload_json;
+                """,
+                (
+                    alert_id,
+                    session_id,
+                    dedupe_key,
+                    severity,
+                    category,
+                    1 if acknowledged else 0,
+                    1 if resolved else 0,
+                    sim_time,
+                    serialized,
+                ),
+            )
+
+    def list_alerts(self, session_id: str) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM operational_alerts
+                WHERE session_id = ?
+                ORDER BY resolved ASC, sim_time DESC, id DESC;
+                """,
+                (session_id,),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def clear_alerts(self, session_id: str) -> None:
+        with self.db.session() as conn:
+            conn.execute("DELETE FROM operational_alerts WHERE session_id = ?;", (session_id,))
+
+    def append_resource_operation(
+        self,
+        *,
+        operation_id: str,
+        session_id: str,
+        resource_kind: str,
+        resource_id: str,
+        action: str,
+        target_id: str | None,
+        detail: str,
+        sim_time: float,
+    ) -> None:
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO resource_operations (
+                    id, session_id, resource_kind, resource_id, action,
+                    target_id, detail, sim_time, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SIMULATED');
+                """,
+                (
+                    operation_id,
+                    session_id,
+                    resource_kind,
+                    resource_id,
+                    action,
+                    target_id,
+                    detail,
+                    sim_time,
+                ),
+            )
+
+    def list_resource_operations(
+        self,
+        session_id: str,
+        *,
+        resource_kind: str | None = None,
+        resource_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["session_id = ?"]
+        params: list[Any] = [session_id]
+        if resource_kind is not None:
+            clauses.append("resource_kind = ?")
+            params.append(resource_kind)
+        if resource_id is not None:
+            clauses.append("resource_id = ?")
+            params.append(resource_id)
+        params.append(limit)
+        where_sql = " AND ".join(clauses)
+        with self.db.session() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, resource_kind, resource_id, action, target_id,
+                       detail, sim_time, source, created_at
+                FROM resource_operations
+                WHERE {where_sql}
+                ORDER BY seq DESC
+                LIMIT ?;
+                """,
+                tuple(params),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_resource_operations(self, session_id: str) -> None:
+        with self.db.session() as conn:
+            conn.execute(
+                "DELETE FROM resource_operations WHERE session_id = ?;",
+                (session_id,),
+            )

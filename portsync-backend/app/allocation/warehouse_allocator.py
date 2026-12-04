@@ -61,6 +61,8 @@ def check_warehouse_feasibility(
             f"{warehouse.id} capacity overflow prevented: "
             f"{max(0, free_teu)} TEU free < {box_teu} TEU required"
         )
+    if sim_time >= container.timeline.deliver_at:
+        reasons.append(f"Container {container.id} is already delivered")
 
     return len(reasons) == 0, reasons, free_teu, projected_used
 

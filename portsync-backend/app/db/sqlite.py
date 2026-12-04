@@ -78,6 +78,72 @@ CREATE TABLE IF NOT EXISTS allocation_weights (
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS disruptions (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    disruption_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    affected_resource_id TEXT NOT NULL,
+    operational_status TEXT NOT NULL,
+    detected_at REAL NOT NULL,
+    payload_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'SIMULATED',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS recovery_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    disruption_id TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    executed INTEGER NOT NULL,
+    sim_time REAL NOT NULL,
+    payload_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'SIMULATED',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS operational_alerts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    category TEXT NOT NULL,
+    acknowledged INTEGER NOT NULL DEFAULT 0,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    sim_time REAL NOT NULL,
+    payload_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'SIMULATED',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_operational_alerts_session
+    ON operational_alerts (session_id, resolved, sim_time DESC);
+
+CREATE TABLE IF NOT EXISTS resource_operations (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    resource_kind TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT,
+    detail TEXT NOT NULL,
+    sim_time REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT 'SIMULATED',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_resource_operations_session
+    ON resource_operations (session_id, seq DESC);
 """
 
 
