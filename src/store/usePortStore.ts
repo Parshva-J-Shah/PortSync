@@ -1,11 +1,13 @@
 import { create } from 'zustand'
 import type {
   Berth,
+  BerthStatus,
   CameraPreset,
   Container,
   Crane,
   CraneStatus,
   Driver,
+  DriverStatus,
   EntityKind,
   EnvironmentMode,
   LayerKey,
@@ -184,6 +186,13 @@ interface PortState {
   setCraneMaintenance: (craneId: string, on: boolean) => void
   setTruckMaintenance: (truckId: string, on: boolean) => void
   assignDriver: (truckId: string, driverId: string | null) => void
+
+  /* Phase 6 — disruption injections. Each mutates the same base entity fields
+   * the Phase 4 actions use, so the twin, KPIs and charts react immediately. */
+  setCraneFailed: (craneId: string, failed: boolean) => void
+  setBerthStatus: (berthId: string, status: BerthStatus) => void
+  setDriverStatus: (driverId: string, status: DriverStatus) => void
+  delayVessel: (shipId: string, minutes: number) => void
 }
 
 /** Re-derive every entity status after a workflow mutation. */
@@ -620,6 +629,101 @@ export const usePortStore = create<PortState>()((set, get) => ({
         ? `${driver.shift} shift · ${truck.currentJob}. Previous pairing released back to the roster.`
         : `Seat cleared on ${truck.plate}; unit stays in the pool unassigned.`,
       entityId: truckId,
+    })
+  },
+
+  /* ---------------- Phase 6 disruption injections ---------------- */
+
+  setCraneFailed: (craneId, failed) => {
+    const state = get()
+    const crane = state.cranes.find((c) => c.id === craneId)
+    if (!crane || crane.failed === failed) return
+    const cranes = state.cranes.map((c) =>
+      c.id === craneId ? { ...c, failed, maintenance: failed ? false : c.maintenance } : c,
+    )
+    set(applyPatch(state, { cranes }))
+    get().pushEvent({
+      t: state.simTime,
+      category: 'crane',
+      severity: failed ? 'critical' : 'success',
+      title: failed ? `${craneId} failed at ${crane.berthId}` : `${craneId} returned to service`,
+      detail: failed
+        ? `Injected drive fault. Gantry locked out of the working pool at ${crane.berthId}; no hoist cycles executed.`
+        : `Engineering release recorded. Gantry eligible for hoist cycles at ${crane.berthId}.`,
+      entityId: craneId,
+    })
+  },
+
+  setBerthStatus: (berthId, status) => {
+    const state = get()
+    const berth = state.berths.find((b) => b.id === berthId)
+    if (!berth || berth.status === status) return
+    const berths = state.berths.map((b) => (b.id === berthId ? { ...b, status } : b))
+    set(applyPatch(state, { berths }))
+    get().pushEvent({
+      t: state.simTime,
+      category: 'system',
+      severity: status === 'Available' ? 'success' : 'warning',
+      title: `${berthId} ${status === 'Available' ? 'reopened' : `marked ${status.toLowerCase()}`}`,
+      detail:
+        status === 'Available'
+          ? 'Berth released back to the allocation pool.'
+          : `Berth withdrawn from the allocation pool (${status.toLowerCase()}). Any window must be re-planned.`,
+      entityId: berthId,
+    })
+  },
+
+  setDriverStatus: (driverId, status) => {
+    const state = get()
+    const driver = state.drivers.find((d) => d.id === driverId)
+    if (!driver || driver.status === status) return
+    const truckId = driver.assignedVehicleId
+    const drivers = state.drivers.map((d) =>
+      d.id === driverId
+        ? { ...d, status, assignedVehicleId: status === 'On Duty' ? d.assignedVehicleId : null, task: status === 'On Duty' ? d.task : 'Awaiting assignment' }
+        : d,
+    )
+    const trucks =
+      status === 'On Duty'
+        ? state.trucks
+        : state.trucks.map((t) => (t.id === truckId ? { ...t, driverId: null } : t))
+    set(applyPatch(state, { drivers, trucks }))
+    get().pushEvent({
+      t: state.simTime,
+      category: 'vehicle',
+      severity: status === 'On Duty' ? 'success' : 'warning',
+      title: `${driver.name} ${status === 'On Duty' ? 'returned to duty' : `marked ${status.toLowerCase()}`}`,
+      detail:
+        status === 'On Duty'
+          ? 'Driver back on the roster and eligible for pairing.'
+          : `Seat released${truckId ? ` on ${truckId}` : ''}. Driver unavailable for pairing until duty state changes.`,
+      entityId: driverId,
+    })
+  },
+
+  delayVessel: (shipId, minutes) => {
+    const state = get()
+    const ship = state.ships.find((s) => s.id === shipId)
+    if (!ship || ship.status === 'Completed' || minutes <= 0) return
+    const ships = state.ships.map((s) =>
+      s.id === shipId
+        ? {
+            ...s,
+            holdAt: state.simTime,
+            resumeAt: state.simTime + minutes,
+            delayed: true,
+            delayMin: s.delayMin + minutes,
+          }
+        : s,
+    )
+    set(applyPatch(state, { ships }))
+    get().pushEvent({
+      t: state.simTime,
+      category: 'ship',
+      severity: 'warning',
+      title: `${ship.name} held for ${minutes} min`,
+      detail: `Arrival delay injected against ${ship.berthId ?? 'its berth window'}. Hull holds at the anchorage until the window reopens.`,
+      entityId: shipId,
     })
   },
 

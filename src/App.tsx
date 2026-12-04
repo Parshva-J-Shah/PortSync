@@ -7,6 +7,7 @@ const LandingPage = lazy(() => import('@/pages/LandingPage'))
 const CommandCenterPage = lazy(() => import('@/pages/CommandCenterPage'))
 const DigitalTwinPage = lazy(() => import('@/pages/DigitalTwinPage'))
 const OperationsPage = lazy(() => import('@/pages/OperationsPage'))
+const IntelligencePage = lazy(() => import('@/pages/IntelligencePage'))
 
 function BootScreen() {
   return (
@@ -36,6 +37,8 @@ export default function App() {
             <Route path="/command-center" element={<CommandCenterPage />} />
             <Route path="/operations" element={<OperationsPage />} />
             <Route path="/operations/:tab" element={<OperationsPage />} />
+            <Route path="/intelligence" element={<IntelligencePage />} />
+            <Route path="/intelligence/:tab" element={<IntelligencePage />} />
             <Route path="/digital-twin" element={<DigitalTwinPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

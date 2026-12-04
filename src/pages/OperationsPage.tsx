@@ -113,7 +113,8 @@ export default function OperationsPage() {
             <span className="font-medium text-amber/90">Simulated demonstration. </span>
             Dock actions, roster changes and dispatch windows operate on the local seeded scenario. Every berth
             reassignment is re-checked against length, draft and the existing window plan; driver pairing respects duty
-            state. Automatic allocation, explain-why scores and disruption recovery remain Phase 5 and Phase 6 work.
+            state. Explainable allocation and disruption recovery live in the Intelligence workspace, which reads this
+            same state.
           </p>
         </div>
       </div>

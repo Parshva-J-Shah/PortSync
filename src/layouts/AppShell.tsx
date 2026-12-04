@@ -32,8 +32,8 @@ const ROADMAP = [
   { phase: 'Phase 2', title: '3D digital twin', detail: 'State-driven port, cameras, layers, object inspection.', state: 'complete' },
   { phase: 'Phase 3', title: 'Command centre', detail: 'KPI band, simulation charts, alerts, activity timeline.', state: 'complete' },
   { phase: 'Phase 4', title: 'Operational workflows', detail: 'Ships & docks, resources, tracking, warehouse dispatch.', state: 'complete' },
-  { phase: 'Phase 5', title: 'Intelligence', detail: 'Explainable weighted allocation, Tune the Brain.', state: 'planned' },
-  { phase: 'Phase 6', title: 'Disruption recovery', detail: 'What-if lab, replanning, delay ripple.', state: 'planned' },
+  { phase: 'Phase 5', title: 'Allocation intelligence', detail: 'Explainable weighted allocation, comparison and decision history.', state: 'complete' },
+  { phase: 'Phase 6', title: 'Self-healing recovery', detail: 'Disruption simulation, recovery plans, delay ripple, what-if and race view.', state: 'complete' },
   { phase: 'Phase 7', title: 'Proof & polish', detail: 'Race view, analytics, judge mode, guided tour.', state: 'planned' },
 ]
 
@@ -107,7 +107,7 @@ function RoadmapButton({ compact = false }: { compact?: boolean }) {
           <div className="border-b border-white/[0.07] px-3.5 py-2.5">
             <p className="text-[12.5px] font-semibold text-ink">Delivery phases</p>
             <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted">
-              This build ships Phases 1–4 in full. Later phases are scheduled, not stubbed.
+              This build ships Phases 1–6 in full. Later phases are scheduled, not stubbed.
             </p>
           </div>
           <ul className="max-h-[360px] overflow-y-auto p-2 scroll-thin">
@@ -216,6 +216,14 @@ function MobileMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
                 <ArrowRight className="h-4 w-4 text-muted" />
               </Link>
               <Link
+                to="/intelligence"
+                onClick={onClose}
+                className="flex items-center justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 py-3"
+              >
+                <span className="text-[13px] font-medium">Intelligence</span>
+                <ArrowRight className="h-4 w-4 text-muted" />
+              </Link>
+              <Link
                 to="/digital-twin"
                 onClick={onClose}
                 className="flex items-center justify-between rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 py-3"
@@ -249,7 +257,7 @@ function MobileMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
 
             <div className="flex items-center justify-between">
               <RoadmapButton compact />
-              <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted/50">v0.4.0 · Phase 4</span>
+              <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-muted/50">v0.6.0 · Phase 6</span>
             </div>
           </div>
         </motion.div>
@@ -302,6 +310,16 @@ export function AppShell() {
             {({ isActive }) => (
               <span className="flex items-center gap-1.5">
                 Operations
+                {isActive ? (
+                  <span className="absolute inset-x-2 -bottom-[13px] h-px bg-gradient-to-r from-transparent via-cyan to-transparent" />
+                ) : null}
+              </span>
+            )}
+          </NavLink>
+          <NavLink to="/intelligence" className={navItem}>
+            {({ isActive }) => (
+              <span className="flex items-center gap-1.5">
+                Intelligence
                 {isActive ? (
                   <span className="absolute inset-x-2 -bottom-[13px] h-px bg-gradient-to-r from-transparent via-cyan to-transparent" />
                 ) : null}
