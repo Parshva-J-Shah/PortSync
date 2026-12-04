@@ -1,0 +1,250 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Html } from '@react-three/drei'
+import { useFrame, type ThreeEvent } from '@react-three/fiber'
+import * as THREE from 'three'
+import type { Ship as ShipModel } from '@/types'
+import { shipPose, shipTone, type Tone } from '@/simulation/model'
+import { simClock } from '@/simulation/loop'
+import { usePortStore } from '@/store/usePortStore'
+import { PALETTE } from '@/digital-twin/palette'
+import { mulberry32 } from '@/simulation/rng'
+import { cn } from '@/utils/math'
+
+const CONTAINER_COLORS = ['#2f6fa8', '#a8812f', '#4a7c59', '#8a3b3b', '#5b656d', '#2f8f9c', '#7a5a8c']
+
+const TONE_HEX: Record<Tone, string> = {
+  positive: PALETTE.green,
+  active: PALETTE.cyan,
+  warning: PALETTE.amber,
+  critical: PALETTE.red,
+  inactive: '#91A5B5',
+}
+
+interface ShipProps {
+  ship: ShipModel
+  selected: boolean
+  showLabel: boolean
+  mode: 'night' | 'day'
+}
+
+function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
+  const group = useRef<THREE.Group>(null)
+  const [hovered, setHovered] = useState(false)
+  const select = usePortStore((s) => s.select)
+
+  const beam = ship.loa * 0.156
+  const hullHeight = 18
+
+  const hullGeometry = useMemo(() => {
+    const L = ship.loa
+    const B = beam
+    const shape = new THREE.Shape()
+    shape.moveTo(-L / 2, -B / 2 + 9)
+    shape.quadraticCurveTo(-L / 2, -B / 2, -L / 2 + 16, -B / 2)
+    shape.lineTo(L / 2 - 36, -B / 2)
+    shape.quadraticCurveTo(L / 2 - 12, -B / 2, L / 2, 0)
+    shape.quadraticCurveTo(L / 2 - 12, B / 2, L / 2 - 36, B / 2)
+    shape.lineTo(-L / 2 + 16, B / 2)
+    shape.quadraticCurveTo(-L / 2, B / 2, -L / 2, -B / 2 + 9)
+    shape.closePath()
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: hullHeight,
+      bevelEnabled: false,
+      curveSegments: 10,
+    })
+    geo.rotateX(-Math.PI / 2)
+    geo.translate(0, -6, 0)
+    geo.computeVertexNormals()
+    return geo
+  }, [ship.loa, beam])
+
+  const deckContainers = useMemo(() => {
+    const rng = mulberry32(9000 + ship.loa)
+    const startX = -ship.loa / 2 + 54
+    const endX = ship.loa / 2 - 40
+    const cols = Math.max(3, Math.floor((endX - startX) / 13))
+    const rows = ship.decks.rows
+    const tiers = ship.decks.tiers
+    const items: { pos: [number, number, number]; color: string }[] = []
+    for (let c = 0; c < cols; c++) {
+      for (let r = 0; r < rows; r++) {
+        const height = Math.max(1, tiers - (c % 3 === 2 ? 1 : 0) - (r === rows - 1 ? 1 : 0))
+        for (let tI = 0; tI < height; tI++) {
+          if (rng() < 0.06) continue
+          items.push({
+            pos: [
+              startX + c * 13 + 6,
+              12 + 1.35 + tI * 2.64,
+              (r - (rows - 1) / 2) * 2.62,
+            ],
+            color: CONTAINER_COLORS[Math.floor(rng() * CONTAINER_COLORS.length)],
+          })
+        }
+      }
+    }
+    return items
+  }, [ship.loa, ship.decks.rows, ship.decks.tiers])
+
+  const instanced = useRef<THREE.InstancedMesh>(null)
+
+  useEffect(() => {
+    if (!instanced.current) return
+    const dummy = new THREE.Object3D()
+    const color = new THREE.Color()
+    deckContainers.forEach((item, i) => {
+      dummy.position.set(...item.pos)
+      dummy.rotation.set(0, 0, 0)
+      dummy.updateMatrix()
+      instanced.current!.setMatrixAt(i, dummy.matrix)
+      instanced.current!.setColorAt(i, color.set(item.color))
+    })
+    instanced.current.instanceMatrix.needsUpdate = true
+    if (instanced.current.instanceColor) instanced.current.instanceColor.needsUpdate = true
+  }, [deckContainers])
+
+  // Deterministic motion — sits at 0 when the simulation is paused.
+  useFrame(() => {
+    if (!group.current) return
+    const t = simClock.t
+    const pose = shipPose(ship, t)
+    const inWater =
+      pose.z < -4 && (ship.status === 'Approaching' || ship.status === 'Delayed' || ship.status === 'Scheduled' || ship.status === 'Completed')
+    const bob = inWater ? Math.sin(t * 0.5 + ship.loa) * 0.16 : Math.sin(t * 0.32 + ship.loa) * 0.05
+    group.current.position.set(pose.x, bob, pose.z)
+    group.current.rotation.y = pose.heading
+    group.current.rotation.z = inWater ? Math.sin(t * 0.42 + ship.loa) * 0.006 : 0
+  })
+
+  const tone = shipTone(ship)
+  const accent = TONE_HEX[tone]
+  const night = mode === 'night'
+
+  const onClick = (event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation()
+    select({ kind: 'ship', id: ship.id })
+  }
+
+  return (
+    <group ref={group} onClick={onClick} onPointerOver={() => setHovered(true)} onPointerOut={() => setHovered(false)}>
+      {/* Hull */}
+      <mesh geometry={hullGeometry} castShadow receiveShadow>
+        <meshStandardMaterial
+          color={ship.livery}
+          roughness={0.62}
+          metalness={0.28}
+          emissive={hovered || selected ? accent : '#000000'}
+          emissiveIntensity={hovered || selected ? 0.22 : 0}
+        />
+      </mesh>
+
+      {/* Deck */}
+      <mesh position={[0, 12.1, 0]} castShadow receiveShadow>
+        <boxGeometry args={[ship.loa * 0.96, 0.45, beam * 0.94]} />
+        <meshStandardMaterial color="#4a5b66" roughness={0.85} metalness={0.2} />
+      </mesh>
+
+      {/* Hull accent stripe */}
+      <mesh position={[0, 9.4, 0]}>
+        <boxGeometry args={[ship.loa * 0.94, 0.7, beam + 0.12]} />
+        <meshStandardMaterial color={ship.livery} roughness={0.5} metalness={0.4} />
+      </mesh>
+
+      {/* Superstructure */}
+      <group position={[-ship.loa / 2 + 26, 12, 0]}>
+        <mesh position={[0, 8.6, 0]} castShadow>
+          <boxGeometry args={[22, 17.2, beam * 0.72]} />
+          <meshStandardMaterial color="#e3e9ec" roughness={0.62} metalness={0.06} />
+        </mesh>
+        <mesh position={[0, 15.4, 0]} castShadow>
+          <boxGeometry args={[24, 2.4, beam * 0.9]} />
+          <meshStandardMaterial color="#eef3f5" roughness={0.6} />
+        </mesh>
+        {/* Bridge windows */}
+        <mesh position={[11.2, 15.5, 0]}>
+          <boxGeometry args={[0.2, 1.1, beam * 0.78]} />
+          <meshStandardMaterial
+            color={night ? PALETTE.window : '#2a4453'}
+            emissive={night ? '#ffcf8a' : '#0b1a22'}
+            emissiveIntensity={night ? 1.4 : 0.1}
+            roughness={0.3}
+            metalness={0.3}
+          />
+        </mesh>
+        {/* Funnel */}
+        <mesh position={[-6, 15.5, 0]} castShadow>
+          <cylinderGeometry args={[2.5, 2.8, 7.4, 10]} />
+          <meshStandardMaterial color={ship.livery} roughness={0.55} metalness={0.3} />
+        </mesh>
+        <mesh position={[-6, 19.4, 0]}>
+          <cylinderGeometry args={[2.62, 2.62, 0.9, 10]} />
+          <meshStandardMaterial color="#1b2830" roughness={0.7} />
+        </mesh>
+      </group>
+
+      {/* Deck cargo */}
+      <instancedMesh
+        ref={instanced}
+        args={[undefined, undefined, deckContainers.length]}
+        castShadow
+        receiveShadow
+      >
+        <boxGeometry args={[12.2, 2.6, 2.44]} />
+        <meshStandardMaterial roughness={0.8} metalness={0.15} />
+      </instancedMesh>
+
+      {/* Bow mast + nav lights */}
+      <mesh position={[ship.loa / 2 - 8, 17, 0]}>
+        <cylinderGeometry args={[0.16, 0.2, 9, 6]} />
+        <meshStandardMaterial color="#8fa4b1" metalness={0.6} roughness={0.5} />
+      </mesh>
+      <mesh position={[ship.loa / 2 - 8, 21.6, 0]}>
+        <sphereGeometry args={[0.3, 6, 6]} />
+        <meshBasicMaterial color="#ffffff" />
+      </mesh>
+      <mesh position={[-2, 15.6, -beam / 2]}>
+        <sphereGeometry args={[0.42, 6, 6]} />
+        <meshBasicMaterial color="#ff4b4b" />
+      </mesh>
+      <mesh position={[-2, 15.6, beam / 2]}>
+        <sphereGeometry args={[0.42, 6, 6]} />
+        <meshBasicMaterial color="#4bff8a" />
+      </mesh>
+
+      {/* Status hull light strip */}
+      <mesh position={[0, 9.4, beam / 2 + 0.1]}>
+        <boxGeometry args={[ship.loa * 0.5, 0.16, 0.08]} />
+        <meshBasicMaterial color={accent} transparent opacity={0.85} />
+      </mesh>
+
+      {showLabel ? (
+        <Html position={[0, 34, 0]} center distanceFactor={320} zIndexRange={[20, 0]} className="ps-label">
+          <div
+            className={cn(
+              'flex items-center gap-1.5 rounded border px-1.5 py-[3px] text-[9px] tracking-[0.04em] backdrop-blur-sm',
+              selected ? 'border-cyan/60 bg-[#06202c]/90 text-cyan' : 'border-white/12 bg-[#04121c]/75 text-[#d7e7f0]',
+            )}
+          >
+            <span className="h-1 w-1 rounded-full" style={{ background: accent }} />
+            <span className="font-medium">{ship.name.replace('MV ', '')}</span>
+            <span className="font-mono text-[8px] text-[#8fb0c2]">{ship.status.toUpperCase()}</span>
+          </div>
+        </Html>
+      ) : null}
+    </group>
+  )
+}
+
+export const Ship = memo(ShipBase, (a, b) => {
+  return (
+    a.ship.status === b.ship.status &&
+    a.ship.name === b.ship.name &&
+    a.ship.berthId === b.ship.berthId &&
+    a.ship.delayed === b.ship.delayed &&
+    a.ship.loa === b.ship.loa &&
+    a.selected === b.selected &&
+    a.showLabel === b.showLabel &&
+    a.mode === b.mode
+  )
+})
+
