@@ -156,17 +156,19 @@ class SQLiteDatabase:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, enable_wal: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
+        if enable_wal:
+            conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
         return conn
 
     @contextmanager
-    def session(self) -> Iterator[sqlite3.Connection]:
+    def session(self, *, enable_wal: bool = False) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            conn = self._connect()
+            conn = self._connect(enable_wal=enable_wal)
             try:
                 yield conn
                 conn.commit()
@@ -177,7 +179,7 @@ class SQLiteDatabase:
                 conn.close()
 
     def initialize(self) -> None:
-        with self.session() as conn:
+        with self.session(enable_wal=True) as conn:
             conn.executescript(SCHEMA_SQL)
 
     def ping(self) -> bool:

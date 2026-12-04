@@ -85,6 +85,8 @@ export function ResetButton({ size = 'md', withLabel = false }: { size?: 'sm' | 
                     await useBackendStore.getState().resetBackend()
                     close()
                     setConfirmed(true)
+                  } catch {
+                    // Handled gracefully by connection_lost state if offline
                   } finally {
                     setBusy(false)
                   }
@@ -125,6 +127,8 @@ export function SimulationControls({ withClock = true }: { withClock?: boolean }
       setBusy(true)
       try {
         await sendControl(mode === 'running' ? 'pause' : 'resume')
+      } catch {
+        // Surfaced via connection_lost state if backend becomes unreachable
       } finally {
         setBusy(false)
       }
@@ -138,6 +142,8 @@ export function SimulationControls({ withClock = true }: { withClock?: boolean }
       setBusy(true)
       try {
         await sendControl('speed', nextSpeed)
+      } catch {
+        // Surfaced via connection_lost state if backend becomes unreachable
       } finally {
         setBusy(false)
       }

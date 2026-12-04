@@ -155,9 +155,10 @@ def test_recovery_planning_advisory_and_automatic_execution_with_ws(client: Test
     hist = client.get("/api/v1/recovery/history").json()
     assert hist["count"] >= 2  # advisory + automatic records
 
-    # Reset restores baseline clean state
+    # Reset restores baseline clean state and safe automatic-mode default
     reset_state = client.post("/api/v1/simulation/reset").json()
     assert len(reset_state["events"]) == len(before_state["events"])
+    assert client.get("/api/v1/recovery/config").json()["automaticModeEnabled"] is False
 
 
 def test_unrecoverable_disruption_explains_conflicts_honestly(client: TestClient) -> None:

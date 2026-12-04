@@ -1,4 +1,4 @@
-import { Suspense } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { Canvas } from '@react-three/fiber'
 import { useFrame, useThree } from '@react-three/fiber'
 import { usePortStore } from '@/store/usePortStore'
@@ -8,7 +8,7 @@ import { Ocean } from './Ocean'
 import { Quay } from './Quay'
 import { NavigationLights } from './NavigationLights'
 import { Ship } from './Ship'
-import { GantryCrane } from './GantryCrane'
+import { GantryCrane, StaticCraneFrames } from './GantryCrane'
 import { TruckFleet } from './TruckFleet'
 import { ContainerYard } from './ContainerYard'
 import { Warehouses } from './Warehouses'
@@ -35,6 +35,31 @@ function PreviewCamera() {
 }
 
 export function PortScene({ variant = 'full' }: { variant?: 'full' | 'preview' }) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [inView, setInView] = useState(true)
+  const [tabVisible, setTabVisible] = useState(() =>
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+  )
+
+  useEffect(() => {
+    const onVis = () => setTabVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]) setInView(entries[0].isIntersecting)
+      },
+      { threshold: 0.01 },
+    )
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [])
+
   const env = usePortStore((s) => s.env)
   const quality = usePortStore((s) => s.quality)
   const layers = usePortStore((s) => s.layers)
@@ -46,40 +71,54 @@ export function PortScene({ variant = 'full' }: { variant?: 'full' | 'preview' }
   const selected = usePortStore((s) => s.selected)
   const select = usePortStore((s) => s.select)
 
+  const sceneQuality = variant === 'preview' && quality === 'high' ? 'medium' : quality
+  const sceneActive = inView && tabVisible
+
   const dpr: [number, number] =
-    quality === 'high' ? [1, 1.75] : quality === 'medium' ? [1, 1.4] : [1, 1]
+    variant === 'preview'
+      ? [1, 1.15]
+      : sceneQuality === 'high'
+        ? [1, 1.5]
+        : sceneQuality === 'medium'
+          ? [1, 1.25]
+          : [1, 1]
 
   return (
-    <Canvas
-      shadows={quality === 'high' ? 'soft' : false}
-      dpr={dpr}
-      camera={{ position: [420, 320, 470], fov: variant === 'preview' ? 46 : 40, near: 1, far: 4000 }}
-      gl={{
-        antialias: quality !== 'low',
-        powerPreference: 'high-performance',
-        alpha: false,
-        stencil: false,
-      }}
-      onPointerMissed={variant === 'full' ? () => select(null) : undefined}
-      className="h-full w-full"
-    >
-      <Suspense fallback={null}>
-        <SimDriver />
-        <PortEnvironment mode={env} quality={quality} />
-        {layers.water ? <Ocean mode={env} quality={quality} /> : null}
+    <div ref={containerRef} className="h-full w-full">
+      <Canvas
+        frameloop={sceneActive ? 'always' : 'never'}
+        shadows={sceneQuality === 'high' ? 'soft' : false}
+        dpr={dpr}
+        camera={{ position: [420, 320, 470], fov: variant === 'preview' ? 46 : 40, near: 1, far: 4000 }}
+        gl={{
+          antialias: sceneQuality !== 'low',
+          powerPreference: 'high-performance',
+          alpha: false,
+          stencil: false,
+        }}
+        onPointerMissed={variant === 'full' ? () => select(null) : undefined}
+        className="h-full w-full"
+      >
+        <Suspense fallback={null}>
+          <SimDriver />
+          <PortEnvironment mode={env} quality={sceneQuality} />
+          {layers.water ? <Ocean mode={env} quality={sceneQuality} /> : null}
 
-        <Quay mode={env} labels={layers.labels} showBerths={layers.berths} />
+          <Quay mode={env} labels={layers.labels} showBerths={layers.berths} />
 
-        {layers.cranes
-          ? cranes.map((crane) => (
-              <GantryCrane
-                key={crane.id}
-                crane={crane}
-                selected={selected?.kind === 'crane' && selected.id === crane.id}
-                mode={env}
-              />
-            ))
-          : null}
+          {layers.cranes ? (
+            <>
+              <StaticCraneFrames cranes={cranes} selectedId={selected?.kind === 'crane' ? selected.id : null} />
+              {cranes.map((crane) => (
+                <GantryCrane
+                  key={crane.id}
+                  crane={crane}
+                  selected={selected?.kind === 'crane' && selected.id === crane.id}
+                  mode={env}
+                />
+              ))}
+            </>
+          ) : null}
 
         {layers.ships
           ? ships.map((ship) => (
@@ -120,11 +159,12 @@ export function PortScene({ variant = 'full' }: { variant?: 'full' | 'preview' }
           />
         ) : null}
 
-        <NavigationLights />
-        <SelectionOverlay />
-        <StatusBeacons />
-        {variant === 'preview' ? <PreviewCamera /> : <CameraRig />}
-      </Suspense>
-    </Canvas>
+          <NavigationLights />
+          <SelectionOverlay />
+          <StatusBeacons />
+          {variant === 'preview' ? <PreviewCamera /> : <CameraRig />}
+        </Suspense>
+      </Canvas>
+    </div>
   )
 }

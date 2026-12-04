@@ -36,7 +36,7 @@ type Row = Record<string, number>
 /* Sparkline                                                          */
 /* ------------------------------------------------------------------ */
 
-export function Sparkline({
+export const Sparkline = memo(function Sparkline({
   values,
   color = CHART_COLORS.cyan,
   height = 26,
@@ -65,7 +65,6 @@ export function Sparkline({
       return `${x.toFixed(2)},${y.toFixed(2)}`
     })
     .join(' ')
-  const gradientId = `spark-${color.replace(/[^a-z0-9]/gi, '')}`
 
   return (
     <svg
@@ -76,15 +75,7 @@ export function Sparkline({
       aria-hidden
     >
       {area ? (
-        <>
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={color} stopOpacity={0.24} />
-              <stop offset="100%" stopColor={color} stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <polygon points={`0,100 ${points} 100,100`} fill={`url(#${gradientId})`} />
-        </>
+        <polygon points={`0,100 ${points} 100,100`} fill={color} fillOpacity={0.14} />
       ) : null}
       <polyline
         points={points}
@@ -98,7 +89,7 @@ export function Sparkline({
       />
     </svg>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Frame                                                              */

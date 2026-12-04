@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useEffect, useMemo } from 'react'
 import { Stars } from '@react-three/drei'
 import * as THREE from 'three'
 import type { EnvironmentMode, QualityPreset } from '@/types'
@@ -44,6 +44,8 @@ function SkyDome({ mode }: { mode: EnvironmentMode }) {
     [colors],
   )
 
+  useEffect(() => () => material.dispose(), [material])
+
   return (
     <mesh scale={[1800, 1800, 1800]} renderOrder={-1} frustumCulled={false}>
       <sphereGeometry args={[1, 32, 18]} />
@@ -52,7 +54,7 @@ function SkyDome({ mode }: { mode: EnvironmentMode }) {
   )
 }
 
-export function PortEnvironment({
+export const PortEnvironment = memo(function PortEnvironment({
   mode,
   quality,
 }: {
@@ -82,8 +84,8 @@ export function PortEnvironment({
         color={colors.sun}
         intensity={colors.sunIntensity}
         castShadow={shadows}
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
         shadow-camera-left={-460}
         shadow-camera-right={460}
         shadow-camera-top={420}
@@ -111,4 +113,4 @@ export function PortEnvironment({
       ) : null}
     </>
   )
-}
+})

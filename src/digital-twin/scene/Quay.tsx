@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import { Html } from '@react-three/drei'
 import * as THREE from 'three'
 import { BERTHS } from '@/simulation/scenario'
@@ -11,25 +11,34 @@ const HALF = LAYOUT.quayHalfLength
 const DEPTH = LAYOUT.quayDepth
 const TOP = LAYOUT.quayY
 
-function Bollards() {
+const Bollards = memo(function Bollards() {
   const count = 26
+  const meshRef = useRef<THREE.InstancedMesh>(null)
   const positions = useMemo(
     () => Array.from({ length: count }, (_, i) => -HALF + 14 + (i * (HALF * 2 - 28)) / (count - 1)),
     [count],
   )
-  return (
-    <group>
-      {positions.map((x) => (
-        <mesh key={x} position={[x, TOP + 0.55, 2.2]} castShadow>
-          <cylinderGeometry args={[0.55, 0.75, 1.1, 8]} />
-          <meshStandardMaterial color="#3d4d58" roughness={0.7} metalness={0.5} />
-        </mesh>
-      ))}
-    </group>
-  )
-}
+  useLayoutEffect(() => {
+    const inst = meshRef.current
+    if (!inst) return
+    const dummy = new THREE.Object3D()
+    positions.forEach((x, i) => {
+      dummy.position.set(x, TOP + 0.55, 2.2)
+      dummy.updateMatrix()
+      inst.setMatrixAt(i, dummy.matrix)
+    })
+    inst.instanceMatrix.needsUpdate = true
+  }, [positions])
 
-function RailTracks() {
+  return (
+    <instancedMesh ref={meshRef} args={[undefined, undefined, count]} castShadow>
+      <cylinderGeometry args={[0.55, 0.75, 1.1, 8]} />
+      <meshStandardMaterial color="#3d4d58" roughness={0.7} metalness={0.5} />
+    </instancedMesh>
+  )
+})
+
+const RailTracks = memo(function RailTracks() {
   return (
     <group>
       {LAYOUT.craneRailZ.map((z) => (
@@ -40,34 +49,50 @@ function RailTracks() {
       ))}
     </group>
   )
-}
+})
 
-function RoadMarkings() {
+const RoadMarkings = memo(function RoadMarkings() {
+  const centerRef = useRef<THREE.InstancedMesh>(null)
+  const laneRef = useRef<THREE.InstancedMesh>(null)
   const dashes = useMemo(
     () => Array.from({ length: 44 }, (_, i) => -HALF + 12 + i * 15.4),
     [],
   )
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D()
+    if (centerRef.current) {
+      dashes.forEach((x, i) => {
+        dummy.position.set(x, TOP + 0.03, LAYOUT.roadZ)
+        dummy.rotation.set(-Math.PI / 2, 0, 0)
+        dummy.updateMatrix()
+        centerRef.current!.setMatrixAt(i, dummy.matrix)
+      })
+      centerRef.current.instanceMatrix.needsUpdate = true
+    }
+    if (laneRef.current) {
+      dashes.slice(0, 20).forEach((x, i) => {
+        dummy.position.set(x, TOP + 0.025, LAYOUT.roadZ + 7)
+        dummy.rotation.set(-Math.PI / 2, 0, 0)
+        dummy.updateMatrix()
+        laneRef.current!.setMatrixAt(i, dummy.matrix)
+      })
+      laneRef.current.instanceMatrix.needsUpdate = true
+    }
+  }, [dashes])
+
   return (
     <group>
-      {dashes.map((x) => (
-        <mesh key={x} position={[x, TOP + 0.03, LAYOUT.roadZ]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[7, 0.34]} />
-          <meshBasicMaterial color="#6f8b9b" transparent opacity={0.55} />
-        </mesh>
-      ))}
-      {dashes.slice(0, 20).map((x) => (
-        <mesh
-          key={`lane-${x}`}
-          position={[x, TOP + 0.025, LAYOUT.roadZ + 7]}
-          rotation={[-Math.PI / 2, 0, 0]}
-        >
-          <planeGeometry args={[0.25, 26]} />
-          <meshBasicMaterial color="#45606f" transparent opacity={0.45} />
-        </mesh>
-      ))}
+      <instancedMesh ref={centerRef} args={[undefined, undefined, dashes.length]}>
+        <planeGeometry args={[7, 0.34]} />
+        <meshBasicMaterial color="#6f8b9b" transparent opacity={0.55} />
+      </instancedMesh>
+      <instancedMesh ref={laneRef} args={[undefined, undefined, 20]}>
+        <planeGeometry args={[0.25, 26]} />
+        <meshBasicMaterial color="#45606f" transparent opacity={0.45} />
+      </instancedMesh>
     </group>
   )
-}
+})
 
 function BerthMarkers({ labels }: { labels: boolean }) {
   const berths = usePortStore((s) => s.berths)
@@ -95,9 +120,10 @@ function BerthMarkers({ labels }: { labels: boolean }) {
                 center
                 distanceFactor={240}
                 zIndexRange={[10, 0]}
+                eps={2}
                 className="ps-label"
               >
-                <div className="flex items-center gap-1.5 rounded border border-white/10 bg-[#061420]/80 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#cfe6f2] backdrop-blur-sm">
+                <div className="flex items-center gap-1.5 rounded border border-white/10 bg-[#061420]/90 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#cfe6f2]">
                   <span
                     className="h-1 w-1 rounded-full"
                     style={{ background: color, boxShadow: `0 0 6px ${color}` }}
@@ -214,7 +240,7 @@ function Gate() {
   )
 }
 
-export function Quay({
+export const Quay = memo(function Quay({
   mode,
   labels,
   showBerths,
@@ -255,4 +281,4 @@ export function Quay({
       <Gate />
     </group>
   )
-}
+})

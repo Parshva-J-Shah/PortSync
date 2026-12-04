@@ -50,3 +50,21 @@ def test_websocket_background_ticker_streams_updates(tmp_path: Path) -> None:
             assert second["type"] == "snapshot"
             assert second["source"] == "SIMULATED"
             assert second["data"]["simTime"] > t0
+
+
+def test_websocket_malformed_json_does_not_drop_connection(client: TestClient) -> None:
+    with client.websocket_connect("/api/v1/ws/simulation") as ws:
+        _ = ws.receive_json()
+        ws.send_text("{bad json")
+        err1 = ws.receive_json()
+        assert err1["type"] == "error"
+        assert err1["error"]["code"] == "INVALID_JSON"
+
+        ws.send_text("[1, 2, 3]")
+        err2 = ws.receive_json()
+        assert err2["type"] == "error"
+        assert err2["error"]["code"] == "INVALID_MESSAGE"
+
+        ws.send_json({"type": "ping"})
+        pong = ws.receive_json()
+        assert pong["type"] == "pong"

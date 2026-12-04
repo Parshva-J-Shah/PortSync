@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { ArrowUpRight, Radar } from 'lucide-react'
 import { CHART_COLORS } from '@/components/charts/ChartKit'
 import { Panel } from '@/components/ui/Primitives'
@@ -17,7 +18,7 @@ const TONE_COLOR: Record<Insight['tone'], string> = {
  * back to a different real figure when its preferred metric has no observation
  * yet (see `simulation/insights.ts`).
  */
-export function InsightStrip({
+export const InsightStrip = memo(function InsightStrip({
   insights,
   onOpen,
 }: {
@@ -86,4 +87,4 @@ export function InsightStrip({
       </div>
     </Panel>
   )
-}
+})

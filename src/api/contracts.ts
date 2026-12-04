@@ -220,8 +220,10 @@ export interface WarehousePoseSnapshot {
   id: string
   name: string
   position: Vec3
-  occupancyTEU: number
-  capacityTEU: number
+  occupancyTeu?: number
+  occupancyTEU?: number
+  capacityTeu?: number
+  capacityTEU?: number
   fillPct: number
   operationalStatus: 'normal' | 'congested'
 }

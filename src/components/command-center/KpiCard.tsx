@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { ArrowDownRight, ArrowRight, ArrowUpRight, Info } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Panel, Tip } from '@/components/ui/Primitives'
@@ -29,7 +30,7 @@ const STATUS_COLOR: Record<NonNullable<KpiStatus>, string> = {
   positive: CHART_COLORS.positive,
 }
 
-export function KpiCard({ data }: { data: KpiCardData }) {
+export const KpiCard = memo(function KpiCard({ data }: { data: KpiCardData }) {
   const { trend, status } = data
   const Icon = data.icon
   const TrendIcon =
@@ -137,4 +138,4 @@ export function KpiCard({ data }: { data: KpiCardData }) {
       </div>
     </Panel>
   )
-}
+})

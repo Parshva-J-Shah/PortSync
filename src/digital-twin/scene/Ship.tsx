@@ -6,7 +6,7 @@ import type { Ship as ShipModel } from '@/types'
 import { shipPose, shipTone, type Tone } from '@/simulation/model'
 import { simClock } from '@/simulation/loop'
 import { usePortStore } from '@/store/usePortStore'
-import { useBackendStore } from '@/store/useBackendStore'
+import { getLatestShipPose, useBackendStore } from '@/store/useBackendStore'
 import { PALETTE } from '@/digital-twin/palette'
 import { mulberry32 } from '@/simulation/rng'
 import { cn } from '@/utils/math'
@@ -20,6 +20,23 @@ const TONE_HEX: Record<Tone, string> = {
   critical: PALETTE.red,
   inactive: '#91A5B5',
 }
+
+// Shared ship geometries & static materials across all 7 vessels
+const DECK_MAT = new THREE.MeshStandardMaterial({ color: '#4a5b66', roughness: 0.85, metalness: 0.2 })
+const BRIDGE_LOWER_MAT = new THREE.MeshStandardMaterial({ color: '#e3e9ec', roughness: 0.62, metalness: 0.06 })
+const BRIDGE_UPPER_MAT = new THREE.MeshStandardMaterial({ color: '#eef3f5', roughness: 0.6 })
+const WINDOW_NIGHT_MAT = new THREE.MeshStandardMaterial({ color: PALETTE.window, emissive: '#ffcf8a', emissiveIntensity: 1.4, roughness: 0.3, metalness: 0.3 })
+const WINDOW_DAY_MAT = new THREE.MeshStandardMaterial({ color: '#2a4453', emissive: '#0b1a22', emissiveIntensity: 0.1, roughness: 0.3, metalness: 0.3 })
+const FUNNEL_TOP_MAT = new THREE.MeshStandardMaterial({ color: '#1b2830', roughness: 0.7 })
+const CARGO_BOX_GEO = new THREE.BoxGeometry(12.2, 2.6, 2.44)
+const CARGO_BOX_MAT = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.15 })
+const MAST_GEO = new THREE.CylinderGeometry(0.16, 0.2, 9, 6)
+const MAST_MAT = new THREE.MeshStandardMaterial({ color: '#8fa4b1', metalness: 0.6, roughness: 0.5 })
+const MAST_LIGHT_GEO = new THREE.SphereGeometry(0.3, 6, 6)
+const NAV_LIGHT_GEO = new THREE.SphereGeometry(0.42, 6, 6)
+const MAST_LIGHT_MAT = new THREE.MeshBasicMaterial({ color: '#ffffff' })
+const PORT_LIGHT_MAT = new THREE.MeshBasicMaterial({ color: '#ff4b4b' })
+const STBD_LIGHT_MAT = new THREE.MeshBasicMaterial({ color: '#4bff8a' })
 
 interface ShipProps {
   ship: ShipModel
@@ -59,6 +76,8 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
     geo.computeVertexNormals()
     return geo
   }, [ship.loa, beam])
+
+  useEffect(() => () => hullGeometry.dispose(), [hullGeometry])
 
   const deckContainers = useMemo(() => {
     const rng = mulberry32(9000 + ship.loa)
@@ -112,7 +131,7 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
     const t = simClock.t
     const backend = useBackendStore.getState()
     const running = usePortStore.getState().mode === 'running'
-    const bp = backend.appMode !== 'demo' ? backend.poses?.ships.find((s) => s.id === ship.id) : undefined
+    const bp = backend.appMode !== 'demo' ? getLatestShipPose(ship.id) : undefined
 
     const targetX = bp ? bp.position.x : shipPose(ship, t).x
     const targetZ = bp ? bp.position.z : shipPose(ship, t).z
@@ -170,9 +189,8 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
       </mesh>
 
       {/* Deck */}
-      <mesh position={[0, 12.1, 0]} castShadow receiveShadow>
+      <mesh position={[0, 12.1, 0]} material={DECK_MAT} castShadow receiveShadow>
         <boxGeometry args={[ship.loa * 0.96, 0.45, beam * 0.94]} />
-        <meshStandardMaterial color="#4a5b66" roughness={0.85} metalness={0.2} />
       </mesh>
 
       {/* Hull accent stripe */}
@@ -183,64 +201,39 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
 
       {/* Superstructure */}
       <group position={[-ship.loa / 2 + 26, 12, 0]}>
-        <mesh position={[0, 8.6, 0]} castShadow>
+        <mesh position={[0, 8.6, 0]} material={BRIDGE_LOWER_MAT} castShadow>
           <boxGeometry args={[22, 17.2, beam * 0.72]} />
-          <meshStandardMaterial color="#e3e9ec" roughness={0.62} metalness={0.06} />
         </mesh>
-        <mesh position={[0, 15.4, 0]} castShadow>
+        <mesh position={[0, 15.4, 0]} material={BRIDGE_UPPER_MAT} castShadow>
           <boxGeometry args={[24, 2.4, beam * 0.9]} />
-          <meshStandardMaterial color="#eef3f5" roughness={0.6} />
         </mesh>
         {/* Bridge windows */}
-        <mesh position={[11.2, 15.5, 0]}>
+        <mesh position={[11.2, 15.5, 0]} material={night ? WINDOW_NIGHT_MAT : WINDOW_DAY_MAT}>
           <boxGeometry args={[0.2, 1.1, beam * 0.78]} />
-          <meshStandardMaterial
-            color={night ? PALETTE.window : '#2a4453'}
-            emissive={night ? '#ffcf8a' : '#0b1a22'}
-            emissiveIntensity={night ? 1.4 : 0.1}
-            roughness={0.3}
-            metalness={0.3}
-          />
         </mesh>
         {/* Funnel */}
         <mesh position={[-6, 15.5, 0]} castShadow>
           <cylinderGeometry args={[2.5, 2.8, 7.4, 10]} />
           <meshStandardMaterial color={ship.livery} roughness={0.55} metalness={0.3} />
         </mesh>
-        <mesh position={[-6, 19.4, 0]}>
+        <mesh position={[-6, 19.4, 0]} material={FUNNEL_TOP_MAT}>
           <cylinderGeometry args={[2.62, 2.62, 0.9, 10]} />
-          <meshStandardMaterial color="#1b2830" roughness={0.7} />
         </mesh>
       </group>
 
       {/* Deck cargo */}
       <instancedMesh
         ref={instanced}
-        args={[undefined, undefined, deckContainers.length]}
+        args={[CARGO_BOX_GEO, CARGO_BOX_MAT, deckContainers.length]}
         castShadow
         receiveShadow
-      >
-        <boxGeometry args={[12.2, 2.6, 2.44]} />
-        <meshStandardMaterial roughness={0.8} metalness={0.15} />
-      </instancedMesh>
+      />
 
       {/* Bow mast + nav lights */}
-      <mesh position={[ship.loa / 2 - 8, 17, 0]}>
-        <cylinderGeometry args={[0.16, 0.2, 9, 6]} />
-        <meshStandardMaterial color="#8fa4b1" metalness={0.6} roughness={0.5} />
-      </mesh>
-      <mesh position={[ship.loa / 2 - 8, 21.6, 0]}>
-        <sphereGeometry args={[0.3, 6, 6]} />
-        <meshBasicMaterial color="#ffffff" />
-      </mesh>
-      <mesh position={[-2, 15.6, -beam / 2]}>
-        <sphereGeometry args={[0.42, 6, 6]} />
-        <meshBasicMaterial color="#ff4b4b" />
-      </mesh>
-      <mesh position={[-2, 15.6, beam / 2]}>
-        <sphereGeometry args={[0.42, 6, 6]} />
-        <meshBasicMaterial color="#4bff8a" />
-      </mesh>
+      <mesh position={[ship.loa / 2 - 8, 17, 0]} geometry={MAST_GEO} material={MAST_MAT} />
+      <mesh position={[ship.loa / 2 - 8, 21.6, 0]} geometry={MAST_LIGHT_GEO} material={MAST_LIGHT_MAT} />
+      <mesh position={[-2, 15.6, -beam / 2]} geometry={NAV_LIGHT_GEO} material={PORT_LIGHT_MAT} />
+      <mesh position={[-2, 15.6, beam / 2]} geometry={NAV_LIGHT_GEO} material={STBD_LIGHT_MAT} />
 
       {/* Status hull light strip */}
       <mesh position={[0, 9.4, beam / 2 + 0.1]}>
@@ -249,16 +242,9 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
       </mesh>
 
       {showLabel ? (
-        <Html position={[0, 34, 0]} center distanceFactor={320} zIndexRange={[20, 0]} className="ps-label">
-          <div
-            className={cn(
-              'flex items-center gap-1.5 rounded border px-1.5 py-[3px] text-[9px] tracking-[0.04em] backdrop-blur-sm',
-              selected ? 'border-cyan/60 bg-[#06202c]/90 text-cyan' : 'border-white/12 bg-[#04121c]/75 text-[#d7e7f0]',
-            )}
-          >
-            <span className="h-1 w-1 rounded-full" style={{ background: accent }} />
-            <span className="font-medium">{ship.name.replace('MV ', '')}</span>
-            <span className="font-mono text-[8px] text-[#8fb0c2]">{ship.status.toUpperCase()}</span>
+        <Html position={[0, 34, 0]} center distanceFactor={320} zIndexRange={[20, 0]} eps={2} className="ps-label">
+          <div className={cn('ps-label-pill', selected && 'border-cyan/60 text-cyan')}>
+            {ship.name.replace('MV ', '')} · {ship.status}
           </div>
         </Html>
       ) : null}

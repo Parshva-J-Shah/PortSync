@@ -38,13 +38,18 @@ export function CameraRig() {
   const followTarget = useRef(new THREE.Vector3())
   const followInit = useRef(false)
   const temp = useRef(new THREE.Vector3())
+  const shiftVec = useRef(new THREE.Vector3())
 
   const frameSelection = (selection: Selection) => {
     const anchor = entityAnchor(selection, simClock.t)
     if (!anchor) return
     const offset = FOCUS_OFFSETS[selection.kind] ?? [0, 80, -120]
     desiredTarget.current.copy(anchor.position)
-    desiredPos.current.copy(anchor.position).add(new THREE.Vector3(...offset))
+    desiredPos.current.set(
+      anchor.position.x + offset[0],
+      anchor.position.y + offset[1],
+      anchor.position.z + offset[2],
+    )
     auto.current = true
   }
 
@@ -83,8 +88,8 @@ export function CameraRig() {
         }
 
         if (!auto.current) {
-          const shift = temp.current.clone().sub(followTarget.current)
-          camera.position.add(shift)
+          shiftVec.current.copy(temp.current).sub(followTarget.current)
+          camera.position.add(shiftVec.current)
           if (ctrl) ctrl.target.copy(temp.current)
         }
         followTarget.current.copy(temp.current)

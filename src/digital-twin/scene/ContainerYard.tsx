@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Html } from '@react-three/drei'
-import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { LAYOUT, YARD_BAYS } from '@/simulation/layout'
 import { usePortStore } from '@/store/usePortStore'
@@ -64,11 +63,10 @@ function buildSlots(): Slot[] {
   return slots
 }
 
-export function ContainerYard({ visible, labels }: { visible: boolean; labels: boolean }) {
+export const ContainerYard = memo(function ContainerYard({ visible, labels }: { visible: boolean; labels: boolean }) {
   const slots = useMemo(buildSlots, [])
   const mesh = useRef<THREE.InstancedMesh>(null)
   const containers = usePortStore((s) => s.containers)
-  const [hovered, setHovered] = useState(false)
 
   useLayoutEffect(() => {
     if (!mesh.current) return
@@ -97,13 +95,6 @@ export function ContainerYard({ visible, labels }: { visible: boolean; labels: b
     if (mesh.current.instanceColor) mesh.current.instanceColor.needsUpdate = true
   }, [containers, slots.length])
 
-  useFrame((_, delta) => {
-    if (!mesh.current) return
-    // Subtle ambient shimmer on the emissive-free material is avoided for performance;
-    // instead we slowly breathe the whole block's y so the yard reads as alive.
-    mesh.current.position.y = Math.sin(performance.now() / 6400) * 0.02 * Math.min(delta, 0.05) * 60
-  })
-
   return (
     <group visible={visible}>
       {/* Yard aprons */}
@@ -130,9 +121,10 @@ export function ContainerYard({ visible, labels }: { visible: boolean; labels: b
               center
               distanceFactor={420}
               zIndexRange={[5, 0]}
+              eps={2}
               className="ps-label"
             >
-              <div className="rounded border border-white/10 bg-[#061420]/70 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.16em] text-[#9db6c5]">
+              <div className="rounded border border-white/10 bg-[#061420]/85 px-1.5 py-0.5 font-mono text-[8.5px] uppercase tracking-[0.16em] text-[#9db6c5]">
                 {bay.id} · {bay.label.split('·')[1]?.trim() ?? bay.label}
               </div>
             </Html>
@@ -146,8 +138,6 @@ export function ContainerYard({ visible, labels }: { visible: boolean; labels: b
         args={[undefined, undefined, slots.length]}
         castShadow
         receiveShadow
-        onPointerOver={() => setHovered(true)}
-        onPointerOut={() => setHovered(false)}
       >
         <boxGeometry args={[CONT_L, CONT_H, CONT_W]} />
         <meshStandardMaterial roughness={0.82} metalness={0.14} />
@@ -160,13 +150,6 @@ export function ContainerYard({ visible, labels }: { visible: boolean; labels: b
           <meshStandardMaterial color="#3a4a55" roughness={0.8} metalness={0.3} />
         </mesh>
       ))}
-
-      {hovered ? (
-        <mesh position={[0, YARD_LEVEL + 0.04, 142]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[1, 1.4, 16]} />
-          <meshBasicMaterial color={PALETTE.cyan} transparent opacity={0.3} />
-        </mesh>
-      ) : null}
     </group>
   )
-}
+})

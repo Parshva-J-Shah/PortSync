@@ -104,6 +104,7 @@ class AlertService:
         self.repo = repo
         self._seq = 0
         self._alerts: dict[str, OperationalAlert] = {}
+        self._last_persisted_sim_time: dict[str, float] = {}
         self._load_existing()
 
     def _load_existing(self) -> None:
@@ -119,6 +120,7 @@ class AlertService:
     def reset_session_state(self) -> None:
         self._seq = 0
         self._alerts.clear()
+        self._last_persisted_sim_time.clear()
         self.repo.clear_alerts(self.engine.session_id)
 
     def _next_id(self) -> str:
@@ -368,6 +370,7 @@ class AlertService:
         return alert
 
     def _persist(self, alert: OperationalAlert) -> None:
+        self._last_persisted_sim_time[alert.id] = alert.last_seen_sim_time
         self.repo.upsert_alert(
             session_id=self.engine.session_id,
             alert_id=alert.id,
@@ -405,6 +408,13 @@ class AlertService:
         for cand in candidates:
             existing = unresolved_by_key.get(cand.dedupe_key)
             if existing is not None:
+                last_persisted = self._last_persisted_sim_time.get(existing.id, -9999.0)
+                changed = (
+                    existing.message != cand.message
+                    or existing.severity != cand.severity
+                    or existing.disruption_id != cand.disruption_id
+                    or abs(now_t - last_persisted) >= 2.0
+                )
                 if (
                     existing.message != cand.message
                     or existing.severity != cand.severity
@@ -417,7 +427,8 @@ class AlertService:
                 existing.suggested_action = cand.suggested_action
                 existing.disruption_id = cand.disruption_id
                 existing.last_seen_sim_time = now_t
-                self._persist(existing)
+                if changed:
+                    self._persist(existing)
             else:
                 fresh = OperationalAlert(
                     id=self._next_id(),

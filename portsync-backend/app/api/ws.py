@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,15 @@ class WebSocketManager:
         async with self._lock:
             self._connections.pop(websocket, None)
 
+    async def close_all(self, code: int = 1001) -> None:
+        """Close all open WebSocket connections cleanly on server shutdown/reload."""
+        async with self._lock:
+            sockets = list(self._connections.keys())
+            self._connections.clear()
+        for ws in sockets:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(ws.close(code=code), timeout=0.5)
+
     async def update_prefs(
         self,
         websocket: WebSocket,
@@ -83,11 +93,7 @@ class WebSocketManager:
 
     async def broadcast_tick(self, state: SimulationState) -> None:
         """Send incremental state_delta to subscribed clients when version is unchanged."""
-        full_payload = {
-            "type": "snapshot",
-            "source": state.source,
-            "data": state.model_dump(by_alias=True),
-        }
+        cached_full: dict[str, Any] | None = None
         delta_payload = {
             "type": "state_delta",
             "source": state.source,
@@ -99,9 +105,16 @@ class WebSocketManager:
         }
 
         def choose(prefs: ClientPrefs) -> dict[str, Any]:
+            nonlocal cached_full
             if prefs.incremental and prefs.last_version == state.state_version:
                 return delta_payload
-            return full_payload
+            if cached_full is None:
+                cached_full = {
+                    "type": "snapshot",
+                    "source": state.source,
+                    "data": state.model_dump(by_alias=True),
+                }
+            return cached_full
 
         await self._send_to_matching(choose, update_version=state.state_version)
 
@@ -135,7 +148,7 @@ class WebSocketManager:
         stale: list[WebSocket] = []
         for ws, prefs in items:
             try:
-                await ws.send_json(payload_fn(prefs))
+                await asyncio.wait_for(ws.send_json(payload_fn(prefs)), timeout=1.5)
                 if update_version is not None:
                     prefs.last_version = update_version
             except Exception:
@@ -151,7 +164,7 @@ class WebSocketManager:
         stale: list[WebSocket] = []
         for ws in targets:
             try:
-                await ws.send_json(payload)
+                await asyncio.wait_for(ws.send_json(payload), timeout=1.5)
             except Exception:
                 stale.append(ws)
         if stale:
@@ -184,7 +197,31 @@ async def simulation_websocket(
         await runtime.ws_manager.update_prefs(websocket, last_version=snapshot.state_version)
 
         while True:
-            message = await websocket.receive_json()
+            raw_text = await websocket.receive_text()
+            try:
+                message = json.loads(raw_text)
+            except json.JSONDecodeError:
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "source": "SIMULATED",
+                        "error": {"code": "INVALID_JSON", "message": "Malformed JSON frame."},
+                    }
+                )
+                continue
+            if not isinstance(message, dict):
+                await websocket.send_json(
+                    {
+                        "type": "error",
+                        "source": "SIMULATED",
+                        "error": {
+                            "code": "INVALID_MESSAGE",
+                            "message": "Expected a JSON object frame.",
+                        },
+                    }
+                )
+                continue
+
             msg_type = message.get("type")
             if msg_type == "ping":
                 st = await runtime.get_state()
@@ -208,17 +245,19 @@ async def simulation_websocket(
                     }
                 )
             elif msg_type == "subscribe":
+                next_inc = message.get("incremental")
+                next_ev = message.get("includeEvents", message.get("events"))
                 await runtime.ws_manager.update_prefs(
                     websocket,
-                    incremental=message.get("incremental"),
-                    include_events=message.get("includeEvents"),
+                    incremental=next_inc,
+                    include_events=next_ev,
                 )
                 await websocket.send_json(
                     {
                         "type": "subscribed",
                         "source": "SIMULATED",
-                        "incremental": bool(message.get("incremental", incremental)),
-                        "includeEvents": bool(message.get("includeEvents", events)),
+                        "incremental": bool(incremental if next_inc is None else next_inc),
+                        "includeEvents": bool(events if next_ev is None else next_ev),
                     }
                 )
             elif msg_type in ("get_state", "sync"):

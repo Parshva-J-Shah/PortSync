@@ -84,6 +84,58 @@ let clockAnchor: ClockAnchor = {
 
 let demoBackup: DemoSnapshotBackup | null = null
 let bootChecked = false
+let lastTelemetryFetchMs = 0
+
+interface BackendPoseIndex {
+  ships: Map<string, TwinPoseBundle['ships'][number]>
+  cranes: Map<string, TwinPoseBundle['cranes'][number]>
+  trucks: Map<string, TwinPoseBundle['trucks'][number]>
+  train: TwinPoseBundle['train'] | null
+}
+
+const emptyPoseIndex = (): BackendPoseIndex => ({
+  ships: new Map(),
+  cranes: new Map(),
+  trucks: new Map(),
+  train: null,
+})
+
+let latestPosesBundle: TwinPoseBundle | null = null
+let latestPoseIndex: BackendPoseIndex = emptyPoseIndex()
+
+function setLatestPoses(poses: TwinPoseBundle | null) {
+  latestPosesBundle = poses
+  if (!poses) {
+    latestPoseIndex = emptyPoseIndex()
+    return
+  }
+  latestPoseIndex = {
+    ships: new Map(poses.ships.map((s) => [s.id, s])),
+    cranes: new Map(poses.cranes.map((c) => [c.id, c])),
+    trucks: new Map(poses.trucks.map((t) => [t.id, t])),
+    train: poses.train ?? null,
+  }
+}
+
+export function getLatestShipPose(id: string) {
+  return latestPoseIndex.ships.get(id)
+}
+
+export function getLatestCranePose(id: string) {
+  return latestPoseIndex.cranes.get(id)
+}
+
+export function getLatestTruckPose(id: string) {
+  return latestPoseIndex.trucks.get(id)
+}
+
+export function getLatestTrainPose() {
+  return latestPoseIndex.train
+}
+
+export function getLatestPosesBundle() {
+  return latestPosesBundle
+}
 
 export function captureDemoBackup() {
   const s = usePortStore.getState()
@@ -125,6 +177,7 @@ function updateClockAnchor(simTime: number, mode: SimMode, speed: number) {
 
 function applyBackendSnapshotToPortStore(snap: SimulationStateDto) {
   updateClockAnchor(snap.simTime, snap.mode, snap.speed)
+  setLatestPoses(snap.poses)
   usePortStore.setState({
     simTime: snap.simTime,
     mode: snap.mode,
@@ -148,33 +201,39 @@ function applyBackendDeltaToPortStore(
   poses: TwinPoseBundle | null,
 ) {
   updateClockAnchor(simTime, mode, speed)
+  if (poses) {
+    setLatestPoses(poses)
+  }
+  const cur = usePortStore.getState()
   if (!poses) {
-    usePortStore.setState({ simTime, mode, speed })
+    if (Math.floor(simTime) !== Math.floor(cur.simTime) || mode !== cur.mode || speed !== cur.speed) {
+      usePortStore.setState({ simTime, mode, speed })
+    }
     return
   }
 
-  const cur = usePortStore.getState()
-  const whMap = new Map(poses.warehouses.map((w) => [w.id, w]))
-  const berthMap = new Map(poses.berths.map((b) => [b.id, b]))
-  const craneMap = new Map(poses.cranes.map((c) => [c.id, c]))
-  const shipMap = new Map(poses.ships.map((s) => [s.id, s]))
-  const truckMap = new Map(poses.trucks.map((t) => [t.id, t]))
-
+  let shipsChanged = false
   const ships = cur.ships.map((s) => {
-    const p = shipMap.get(s.id)
-    if (!p || p.operationalStatus === s.status) return s
+    const p = latestPoseIndex.ships.get(s.id)
+    if (!p || !p.operationalStatus || p.operationalStatus === s.status) return s
+    shipsChanged = true
     return { ...s, status: p.operationalStatus as Ship['status'] }
   })
 
+  const berthMap = new Map(poses.berths.map((b) => [b.id, b]))
+  let berthsChanged = false
   const berths = cur.berths.map((b) => {
     const p = berthMap.get(b.id)
-    if (!p || (p.operationalStatus === b.status && p.vesselId === b.vesselId)) return b
+    if (!p || !p.operationalStatus || (p.operationalStatus === b.status && p.vesselId === b.vesselId)) return b
+    berthsChanged = true
     return { ...b, status: p.operationalStatus as Berth['status'], vesselId: p.vesselId }
   })
 
+  let cranesChanged = false
   const cranes = cur.cranes.map((c) => {
-    const p = craneMap.get(c.id)
-    if (!p || (p.operationalStatus === c.status && p.assignedShipId === c.assignedShipId)) return c
+    const p = latestPoseIndex.cranes.get(c.id)
+    if (!p || !p.operationalStatus || (p.operationalStatus === c.status && p.assignedShipId === c.assignedShipId)) return c
+    cranesChanged = true
     return {
       ...c,
       status: p.operationalStatus as Crane['status'],
@@ -182,11 +241,13 @@ function applyBackendDeltaToPortStore(
     }
   })
 
+  let trucksChanged = false
   const trucks = cur.trucks.map((t) => {
-    const p = truckMap.get(t.id)
-    if (!p || (p.operationalStatus === t.status && p.driverId === t.driverId && p.currentJob === t.currentJob)) {
+    const p = latestPoseIndex.trucks.get(t.id)
+    if (!p || !p.operationalStatus || (p.operationalStatus === t.status && p.driverId === t.driverId && p.currentJob === t.currentJob)) {
       return t
     }
+    trucksChanged = true
     return {
       ...t,
       status: p.operationalStatus as Truck['status'],
@@ -195,22 +256,99 @@ function applyBackendDeltaToPortStore(
     }
   })
 
-  const warehouses = cur.warehouses.map((w) => {
-    const p = whMap.get(w.id)
-    if (!p || p.occupancyTEU === w.occupancyTEU) return w
-    return { ...w, occupancyTEU: p.occupancyTEU }
+  const containerMap = new Map(poses.containers.map((c) => [c.id, c]))
+  let containersChanged = false
+  const containers = cur.containers.map((c) => {
+    const p = containerMap.get(c.id)
+    if (!p || !p.operationalStatus || p.operationalStatus === c.status) return c
+    containersChanged = true
+    return { ...c, status: p.operationalStatus as Container['status'] }
   })
 
-  usePortStore.setState({
-    simTime,
-    mode,
-    speed,
-    ships,
-    berths,
-    cranes,
-    trucks,
-    warehouses,
+  const whMap = new Map(poses.warehouses.map((w) => [w.id, w]))
+  let warehousesChanged = false
+  const warehouses = cur.warehouses.map((w) => {
+    const p = whMap.get(w.id)
+    const nextOcc = p?.occupancyTEU ?? p?.occupancyTeu
+    if (typeof nextOcc !== 'number' || !Number.isFinite(nextOcc) || nextOcc === w.occupancyTEU) return w
+    warehousesChanged = true
+    return { ...w, occupancyTEU: nextOcc }
   })
+
+  const nextTrainStatus = poses.train?.operationalStatus
+  const trainChanged = Boolean(nextTrainStatus && nextTrainStatus !== cur.train.status)
+  const simMinuteChanged = Math.floor(simTime) !== Math.floor(cur.simTime)
+  const controlChanged = mode !== cur.mode || speed !== cur.speed
+  const anyEntityChanged =
+    shipsChanged || berthsChanged || cranesChanged || trucksChanged || containersChanged || warehousesChanged || trainChanged
+
+  if (!simMinuteChanged && !controlChanged && !anyEntityChanged) {
+    return
+  }
+
+  usePortStore.setState({
+    ...(simMinuteChanged || anyEntityChanged || controlChanged ? { simTime } : {}),
+    ...(controlChanged ? { mode, speed } : {}),
+    ...(shipsChanged ? { ships } : {}),
+    ...(berthsChanged ? { berths } : {}),
+    ...(cranesChanged ? { cranes } : {}),
+    ...(trucksChanged ? { trucks } : {}),
+    ...(containersChanged ? { containers } : {}),
+    ...(warehousesChanged ? { warehouses } : {}),
+    ...(trainChanged ? { train: { ...cur.train, status: nextTrainStatus as Train['status'] } } : {}),
+  })
+}
+
+function analyticsEquivalent(prev: AnalyticsResponse | null, next: AnalyticsResponse): boolean {
+  if (!prev) return false
+  if (
+    prev.sampleCount !== next.sampleCount ||
+    prev.insufficientData !== next.insufficientData ||
+    prev.throughputOverTime.length !== next.throughputOverTime.length ||
+    prev.utilizationTimeSeries.length !== next.utilizationTimeSeries.length
+  ) {
+    return false
+  }
+  const prevLast = prev.throughputOverTime[prev.throughputOverTime.length - 1]
+  const nextLast = next.throughputOverTime[next.throughputOverTime.length - 1]
+  if (prevLast?.t !== nextLast?.t || prevLast?.throughputTEU !== nextLast?.throughputTEU) {
+    return false
+  }
+  return (
+    JSON.stringify(prev.currentKpis) === JSON.stringify(next.currentKpis) &&
+    JSON.stringify(prev.resourceUtilization) === JSON.stringify(next.resourceUtilization)
+  )
+}
+
+function alertsEquivalent(prev: AlertListResponse | null, next: AlertListResponse): boolean {
+  if (!prev) return false
+  if (
+    prev.total !== next.total ||
+    prev.alerts.length !== next.alerts.length ||
+    prev.counts.critical !== next.counts.critical ||
+    prev.counts.warning !== next.counts.warning ||
+    prev.counts.info !== next.counts.info ||
+    prev.counts.recovery !== next.counts.recovery ||
+    prev.counts.unresolvedTotal !== next.counts.unresolvedTotal ||
+    prev.counts.unacknowledgedTotal !== next.counts.unacknowledgedTotal
+  ) {
+    return false
+  }
+  for (let i = 0; i < prev.alerts.length; i += 1) {
+    const a = prev.alerts[i]
+    const b = next.alerts[i]
+    if (
+      a.id !== b.id ||
+      a.acknowledged !== b.acknowledged ||
+      a.resolved !== b.resolved ||
+      a.severity !== b.severity ||
+      a.occurrenceCount !== b.occurrenceCount ||
+      a.message !== b.message
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 export interface BackendState {
@@ -259,7 +397,7 @@ export interface BackendState {
   resetBackend: (seed?: number) => Promise<void>
 
   // Data loaders
-  refreshTelemetry: () => Promise<void>
+  refreshTelemetry: (opts?: { includeAnalytics?: boolean; minIntervalMs?: number }) => Promise<void>
   refreshTwinState: () => Promise<void>
   refreshAllocations: (resourceKind?: BackendAllocationKind, targetId?: string) => Promise<void>
   previewAllocation: (resourceKind: BackendAllocationKind, targetId?: string, weights?: Partial<WeightConfig>) => Promise<AllocationPreviewResponse>
@@ -309,6 +447,14 @@ export interface BackendState {
 }
 
 let telemetryRefreshPromise: Promise<void> | null = null
+let connectInFlightPromise: Promise<boolean> | null = null
+let autoConnectPromise: Promise<void> | null = null
+
+function shouldIncludeAnalyticsOnRoute(): boolean {
+  if (typeof window === 'undefined') return true
+  const path = window.location.pathname
+  return path === '/' || path === '/command-center'
+}
 
 export const useBackendStore = create<BackendState>()((set, get) => ({
   appMode: 'demo',
@@ -340,97 +486,120 @@ export const useBackendStore = create<BackendState>()((set, get) => ({
   multiSeedResult: null,
 
   initAutoConnect: async () => {
-    if (bootChecked) return
+    if (bootChecked || get().appMode === 'connected') return
+    if (autoConnectPromise) return autoConnectPromise
     bootChecked = true
-    try {
-      const h = await api.health(1500)
-      if (h.status === 'ok') {
-        set({ healthInfo: h })
-        await get().connectBackend()
+    autoConnectPromise = (async () => {
+      try {
+        const h = await api.health(3500)
+        if (h.status === 'ok') {
+          set({ healthInfo: h })
+          await get().connectBackend()
+        }
+      } catch {
+        // Backend not running at initial boot — stay safely in LOCAL DEMO mode cleanly
+      } finally {
+        autoConnectPromise = null
       }
-    } catch {
-      // Backend not running at initial boot — stay safely in LOCAL DEMO mode cleanly
-    }
+    })()
+    return autoConnectPromise
   },
 
   connectBackend: async () => {
-    const prevMode = get().appMode
-    if (prevMode === 'demo' && demoBackup === null) {
-      captureDemoBackup()
-    }
-    set({ appMode: 'connecting', connectionError: null, retrying: false })
+    if (connectInFlightPromise) return connectInFlightPromise
+    connectInFlightPromise = (async () => {
+      const prevMode = get().appMode
+      if (prevMode === 'demo' && demoBackup === null) {
+        captureDemoBackup()
+      }
+      set({ appMode: 'connecting', connectionError: null, retrying: false })
 
-    try {
-      const [h, st] = await Promise.all([api.health(3000), api.simulation.state()])
-      applyBackendSnapshotToPortStore(st)
-      set({
-        appMode: 'connected',
-        connectionError: null,
-        retrying: false,
-        stateVersion: st.stateVersion,
-        healthInfo: h,
-        poses: st.poses,
-      })
+      try {
+        const existingHealth = get().healthInfo
+        const [h, st] = await Promise.all([
+          existingHealth ? Promise.resolve(existingHealth) : api.health(3500),
+          api.simulation.state(),
+        ])
+        applyBackendSnapshotToPortStore(st)
+        set({
+          appMode: 'connected',
+          connectionError: null,
+          retrying: false,
+          stateVersion: st.stateVersion,
+          healthInfo: h,
+          poses: st.poses,
+        })
 
-      wsClient.connect({
-        getLastVersion: () => get().stateVersion,
-        onOpen: () => {
-          set((cur) =>
-            cur.appMode === 'demo'
-              ? cur
-              : { appMode: 'connected', connectionError: null, retrying: false },
-          )
-        },
-        onMessage: (msg: BackendWsMessage) => {
-          if (get().appMode === 'demo') return
-          if (msg.type === 'snapshot') {
-            applyBackendSnapshotToPortStore(msg.data)
-            set({ stateVersion: msg.data.stateVersion, poses: msg.data.poses })
-          } else if (msg.type === 'state_delta') {
-            const known = get().stateVersion
-            if (msg.stateVersion < known) {
-              wsClient.requestSync(true)
-              return
+        wsClient.connect({
+          getLastVersion: () => get().stateVersion,
+          onOpen: () => {
+            set((cur) =>
+              cur.appMode === 'demo'
+                ? cur
+                : { appMode: 'connected', connectionError: null, retrying: false },
+            )
+          },
+          onMessage: (msg: BackendWsMessage) => {
+            if (get().appMode === 'demo') return
+            if (msg.type === 'snapshot') {
+              applyBackendSnapshotToPortStore(msg.data)
+              set({ stateVersion: msg.data.stateVersion, poses: msg.data.poses })
+            } else if (msg.type === 'state_delta') {
+              const known = get().stateVersion
+              if (msg.stateVersion < known) {
+                wsClient.requestSync(true)
+                return
+              }
+              applyBackendDeltaToPortStore(msg.simTime, msg.mode, msg.speed, msg.poses)
+              if (msg.stateVersion !== known) {
+                set({ stateVersion: msg.stateVersion, poses: msg.poses })
+              }
+            } else if (
+              msg.type === 'allocation_event' ||
+              msg.type === 'disruption_event' ||
+              msg.type === 'recovery_event' ||
+              msg.type === 'control_event'
+            ) {
+              void get().refreshTelemetry({
+                includeAnalytics: shouldIncludeAnalyticsOnRoute(),
+                minIntervalMs: 1000,
+              })
             }
-            applyBackendDeltaToPortStore(msg.simTime, msg.mode, msg.speed, msg.poses)
-            set({ stateVersion: msg.stateVersion, poses: msg.poses })
-          } else if (
-            msg.type === 'allocation_event' ||
-            msg.type === 'disruption_event' ||
-            msg.type === 'recovery_event' ||
-            msg.type === 'control_event'
-          ) {
-            void get().refreshTelemetry()
-          }
-        },
-        onDisconnect: (reason, willRetry) => {
-          if (get().appMode === 'demo') return
-          set({
-            appMode: 'connection_lost',
-            connectionError: reason,
-            retrying: willRetry,
-          })
-        },
-      })
+          },
+          onDisconnect: (reason, willRetry) => {
+            if (get().appMode === 'demo') return
+            set({
+              appMode: 'connection_lost',
+              connectionError: reason,
+              retrying: willRetry,
+            })
+          },
+        })
 
-      // Hydrate dashboard & intelligence slices asynchronously after connection is active
-      void get().refreshTelemetry()
-      void get().refreshAllocations()
-      void get().refreshRecovery()
-      return true
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect to backend'
-      set({
-        appMode: 'connection_lost',
-        connectionError: msg,
-        retrying: false,
-      })
-      return false
-    }
+        // Hydrate Command Center & Operations telemetry immediately; defer heavy Intelligence
+        // payloads until Allocation / Recovery tabs mount so boot stays lock-free.
+        void get().refreshTelemetry({
+          includeAnalytics: shouldIncludeAnalyticsOnRoute(),
+        })
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to connect to backend'
+        set({
+          appMode: 'connection_lost',
+          connectionError: msg,
+          retrying: false,
+        })
+        return false
+      } finally {
+        connectInFlightPromise = null
+      }
+    })()
+    return connectInFlightPromise
   },
 
   switchToDemo: () => {
     wsClient.disconnect()
+    setLatestPoses(null)
     if (demoBackup) {
       usePortStore.setState({
         simTime: demoBackup.simTime,
@@ -463,42 +632,116 @@ export const useBackendStore = create<BackendState>()((set, get) => ({
   },
 
   sendControl: async (action, speed, stepMinutes) => {
-    const state = await api.simulation.control({ action, speed, stepMinutes })
-    applyBackendSnapshotToPortStore(state)
-    set({ stateVersion: state.stateVersion, poses: state.poses })
-    void get().refreshTelemetry()
+    try {
+      const state = await api.simulation.control({ action, speed, stepMinutes })
+      applyBackendSnapshotToPortStore(state)
+      set({ stateVersion: state.stateVersion, poses: state.poses })
+      void get().refreshTelemetry({
+        includeAnalytics: shouldIncludeAnalyticsOnRoute(),
+        minIntervalMs: 1000,
+      })
+    } catch (err) {
+      if (err instanceof api.ApiError && err.status === 0 && get().appMode === 'connected') {
+        set({ appMode: 'connection_lost', connectionError: err.message, retrying: false })
+        return
+      }
+      throw err
+    }
   },
 
   resetBackend: async (seed) => {
-    const state = await api.simulation.reset(seed)
-    applyBackendSnapshotToPortStore(state)
-    set({
-      stateVersion: state.stateVersion,
-      poses: state.poses,
-      activeDisruptionId: null,
-      activePlan: null,
-      delayRipple: null,
-      lastExecutionRecord: null,
-      whatIfResult: null,
-    })
-    await Promise.all([
-      get().refreshTelemetry(),
-      get().refreshAllocations(),
-      get().refreshRecovery(),
-    ])
+    try {
+      const state = await api.simulation.reset(seed)
+      applyBackendSnapshotToPortStore(state)
+      set({
+        stateVersion: state.stateVersion,
+        poses: state.poses,
+        activeDisruptionId: null,
+        activePlan: null,
+        delayRipple: null,
+        lastExecutionRecord: null,
+        whatIfResult: null,
+      })
+      await Promise.all([
+        get().refreshTelemetry(),
+        get().refreshAllocations(),
+        get().refreshRecovery(),
+      ])
+    } catch (err) {
+      if (err instanceof api.ApiError && err.status === 0 && get().appMode === 'connected') {
+        set({ appMode: 'connection_lost', connectionError: err.message, retrying: false })
+        return
+      }
+      throw err
+    }
   },
 
-  refreshTelemetry: async () => {
+  refreshTelemetry: async (opts) => {
     if (get().appMode !== 'connected') return
+    const includeAnalytics = opts?.includeAnalytics ?? true
+    const minIntervalMs = opts?.minIntervalMs ?? 0
+    if (minIntervalMs > 0 && performance.now() - lastTelemetryFetchMs < minIntervalMs) {
+      return
+    }
     if (telemetryRefreshPromise) return telemetryRefreshPromise
     telemetryRefreshPromise = (async () => {
       try {
-        const [analyticsRes, alertsRes, driversRes] = await Promise.all([
-          api.analytics.get(120),
-          api.alerts.list({ limit: 50 }),
-          api.resources.drivers(),
-        ])
-        set({ analytics: analyticsRes, alertsData: alertsRes, driversRoster: driversRes })
+        const calls = includeAnalytics
+          ? ([api.analytics.get(120), api.alerts.list({ limit: 50 })] as const)
+          : ([Promise.resolve(get().analytics), api.alerts.list({ limit: 50 })] as const)
+        const [aRes, alRes] = await Promise.allSettled(calls)
+        lastTelemetryFetchMs = performance.now()
+
+        const failedAnalytics = includeAnalytics && aRes.status === 'rejected'
+        const primaryFailure =
+          alRes.status === 'rejected'
+            ? alRes.reason
+            : failedAnalytics
+              ? aRes.reason
+              : null
+
+        if (
+          alRes.status === 'rejected' &&
+          (!includeAnalytics || aRes.status === 'rejected') &&
+          primaryFailure instanceof api.ApiError &&
+          primaryFailure.status === 0 &&
+          get().appMode === 'connected'
+        ) {
+          // A heavy GPU/WebGL mount on the main thread can stall a timer past 8s even when the
+          // backend is healthy; confirm with WebSocket/health check before marking connection lost.
+          if (wsClient.isConnected() && primaryFailure.code === 'TIMEOUT') return
+          try {
+            const h = await api.health(6000)
+            if (h.status === 'ok') return
+          } catch {
+            // Health confirmation also failed — proceed to connection_lost state below.
+          }
+          if (get().appMode === 'connected') {
+            set({
+              appMode: 'connection_lost',
+              connectionError: primaryFailure.message,
+              retrying: false,
+            })
+          }
+          return
+        }
+        set((cur) => {
+          const nextAnalytics =
+            includeAnalytics && aRes.status === 'fulfilled' && aRes.value && !analyticsEquivalent(cur.analytics, aRes.value)
+              ? aRes.value
+              : cur.analytics
+          const nextAlerts =
+            alRes.status === 'fulfilled' && !alertsEquivalent(cur.alertsData, alRes.value)
+              ? alRes.value
+              : cur.alertsData
+          if (nextAnalytics === cur.analytics && nextAlerts === cur.alertsData) {
+            return cur
+          }
+          return {
+            analytics: nextAnalytics,
+            alertsData: nextAlerts,
+          }
+        })
       } finally {
         telemetryRefreshPromise = null
       }
@@ -510,6 +753,7 @@ export const useBackendStore = create<BackendState>()((set, get) => ({
     if (get().appMode !== 'connected') return
     const twinRes = await api.twin.state()
     updateClockAnchor(twinRes.simTime, twinRes.mode, twinRes.speed)
+    setLatestPoses(twinRes.poses)
     set({
       stateVersion: Math.max(get().stateVersion, twinRes.stateVersion),
       poses: twinRes.poses,

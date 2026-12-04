@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -36,7 +37,7 @@ export interface AlertActionMeta {
   onResolve?: () => void
 }
 
-export function AlertsPanel({
+export const AlertsPanel = memo(function AlertsPanel({
   alerts,
   onInspect,
   actionMeta,
@@ -170,7 +171,7 @@ export function AlertsPanel({
       </p>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Active vessels                                                     */
@@ -184,7 +185,7 @@ const SHIP_ORDER: Record<string, number> = {
   Loading: 4,
 }
 
-export function ActiveShipsPanel({
+export const ActiveShipsPanel = memo(function ActiveShipsPanel({
   ships,
   simTime,
   onInspect,
@@ -290,13 +291,13 @@ export function ActiveShipsPanel({
       </div>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Assignments                                                        */
 /* ------------------------------------------------------------------ */
 
-export function AssignmentsPanel({ rows }: { rows: AssignmentRow[] }) {
+export const AssignmentsPanel = memo(function AssignmentsPanel({ rows }: { rows: AssignmentRow[] }) {
   return (
     <Panel className="flex h-full min-h-0 flex-col overflow-hidden">
       <PanelHeader
@@ -352,13 +353,13 @@ export function AssignmentsPanel({ rows }: { rows: AssignmentRow[] }) {
       </p>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Dispatches                                                         */
 /* ------------------------------------------------------------------ */
 
-export function DispatchesPanel({ rows, simTime }: { rows: DispatchRow[]; simTime: number }) {
+export const DispatchesPanel = memo(function DispatchesPanel({ rows, simTime }: { rows: DispatchRow[]; simTime: number }) {
   return (
     <Panel className="flex h-full min-h-0 flex-col overflow-hidden">
       <PanelHeader
@@ -413,7 +414,7 @@ export function DispatchesPanel({ rows, simTime }: { rows: DispatchRow[]; simTim
       </p>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Resource utilisation                                               */
@@ -426,7 +427,7 @@ const METER_TONE: Record<ResourceMeter['tone'], 'positive' | 'active' | 'warning
   critical: 'critical',
 }
 
-export function ResourcePanel({ meters }: { meters: ResourceMeter[] }) {
+export const ResourcePanel = memo(function ResourcePanel({ meters }: { meters: ResourceMeter[] }) {
   return (
     <Panel className="flex h-full flex-col overflow-hidden">
       <PanelHeader title="Resource utilisation" eyebrow="Live fleet and storage load" icon={Gauge} />
@@ -444,7 +445,7 @@ export function ResourcePanel({ meters }: { meters: ResourceMeter[] }) {
       </div>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Activity timeline                                                  */
@@ -464,7 +465,7 @@ const SEVERITY_TEXT: Record<string, string> = {
   info: 'text-cyan',
 }
 
-export function ActivityTimeline({
+export const ActivityTimeline = memo(function ActivityTimeline({
   events,
   simTime,
   windowMinutes = 120,
@@ -538,7 +539,7 @@ export function ActivityTimeline({
       </div>
     </Panel>
   )
-}
+})
 
 /* ------------------------------------------------------------------ */
 /* Drivers on duty (small utility strip)                              */

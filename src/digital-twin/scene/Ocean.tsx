@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { EnvironmentMode, QualityPreset } from '@/types'
@@ -302,7 +302,7 @@ function lightDir(mode: EnvironmentMode) {
   return v.normalize()
 }
 
-export function Ocean({ mode, quality }: { mode: EnvironmentMode; quality: QualityPreset }) {
+export const Ocean = memo(function Ocean({ mode, quality }: { mode: EnvironmentMode; quality: QualityPreset }) {
   const colors = ENV_COLORS[mode]
   const preset = PRESET[quality]
   const materialRef = useRef<THREE.ShaderMaterial>(null)
@@ -315,6 +315,8 @@ export function Ocean({ mode, quality }: { mode: EnvironmentMode; quality: Quali
     geo.translate(0, 0, -60)
     return geo
   }, [preset.segments])
+
+  useEffect(() => () => geometry.dispose(), [geometry])
 
   const { vertexShader, fragmentShader, maxWakes } = useMemo(
     () => buildShaders(quality),
@@ -396,4 +398,4 @@ export function Ocean({ mode, quality }: { mode: EnvironmentMode; quality: Quali
       />
     </mesh>
   )
-}
+})

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -130,6 +130,15 @@ export default function CommandCenterPage() {
   const downloadCsvReport = useBackendStore((s) => s.downloadCsvReport)
   const isConnected = appMode === 'connected'
 
+  useEffect(() => {
+    if (!isConnected) return
+    void useBackendStore.getState().refreshTelemetry({ includeAnalytics: true })
+    const timer = window.setInterval(() => {
+      void useBackendStore.getState().refreshTelemetry({ includeAnalytics: true, minIntervalMs: 3500 })
+    }, 4000)
+    return () => window.clearInterval(timer)
+  }, [isConnected])
+
   const snapshot: SimSnapshot = useMemo(
     () => ({ simTime, ships, berths, cranes, trucks, drivers, containers, warehouses, train }),
     [simTime, ships, berths, cranes, trucks, drivers, containers, warehouses, train],
@@ -204,53 +213,60 @@ export default function CommandCenterPage() {
         }
       })
     return { alerts: mapped, alertActionMeta: meta }
-  }, [isConnected, alertsData, snapshot, acknowledgeAlert, resolveAlert])
+    // When connected, alerts come exclusively from alertsData so simTime/entity ticks do not rebuild closures.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isConnected, alertsData, isConnected ? null : snapshot, acknowledgeAlert, resolveAlert])
 
-  const insights = deriveInsights(snapshot, accrual)
+  const insights = useMemo(() => deriveInsights(snapshot, accrual), [snapshot, accrual])
 
-  const hotSheds = warehouses.filter(
-    (warehouse) => (warehouse.occupancyTEU / warehouse.capacityTEU) * 100 >= warehouse.congestionThreshold,
+  const hotSheds = useMemo(
+    () =>
+      warehouses.filter(
+        (warehouse) => (warehouse.occupancyTEU / warehouse.capacityTEU) * 100 >= warehouse.congestionThreshold,
+      ),
+    [warehouses],
   )
-  const delayedVessels = ships.filter((ship) => ship.status === 'Delayed').length
-  const criticalAlerts = alerts.filter((alert) => alert.severity === 'critical').length
+  const delayedVessels = useMemo(() => ships.filter((ship) => ship.status === 'Delayed').length, [ships])
+  const criticalAlerts = useMemo(
+    () => alerts.filter((alert) => alert.severity === 'critical').length,
+    [alerts],
+  )
 
-  // Status accents are only applied where the operational condition is
-  // unambiguous for that metric: no free berth, a shed over its own threshold,
-  // or a vessel held at anchorage.
-  const kpiStatus: Partial<Record<KpiKey, KpiStatus>> = {
-    activeShips: delayedVessels ? 'warning' : null,
-    availableBerths:
-      kpis.availableBerths === 0 ? 'critical' : kpis.availableBerths <= 1 ? 'warning' : 'positive',
-    warehouseOccupancy: hotSheds.length
-      ? hotSheds.some((shed) => (shed.occupancyTEU / shed.capacityTEU) * 100 >= 95)
-        ? 'critical'
-        : 'warning'
-      : 'positive',
-  }
-
-  const kpiCards: KpiCardData[] = KPI_DEFS.map((def) => {
-    const value = kpis[def.key]
-    const { display, unit } = formatKpi(def.key, value)
-    const trend = trendFor(samples, def.key)
-    return {
-      key: def.key,
-      label: def.label,
-      short: def.short,
-      tooltip: def.tooltip,
-      display,
-      unit,
-      series: samples.map((sample) => sample[def.key]),
-      trend,
-      deltaLabel: trend ? formatDelta(def.key, trend.delta) : '—',
-      icon: KPI_ICONS[def.key],
-      lowerIsBetter: def.lowerIsBetter,
-      status: kpiStatus[def.key] ?? null,
+  const kpiCards: KpiCardData[] = useMemo(() => {
+    const kpiStatus: Partial<Record<KpiKey, KpiStatus>> = {
+      activeShips: delayedVessels ? 'warning' : null,
+      availableBerths:
+        kpis.availableBerths === 0 ? 'critical' : kpis.availableBerths <= 1 ? 'warning' : 'positive',
+      warehouseOccupancy: hotSheds.length
+        ? hotSheds.some((shed) => (shed.occupancyTEU / shed.capacityTEU) * 100 >= 95)
+          ? 'critical'
+          : 'warning'
+        : 'positive',
     }
-  })
+    return KPI_DEFS.map((def) => {
+      const value = kpis[def.key]
+      const { display, unit } = formatKpi(def.key, value)
+      const trend = trendFor(samples, def.key)
+      return {
+        key: def.key,
+        label: def.label,
+        short: def.short,
+        tooltip: def.tooltip,
+        display,
+        unit,
+        series: samples.map((sample) => sample[def.key]),
+        trend,
+        deltaLabel: trend ? formatDelta(def.key, trend.delta) : '—',
+        icon: KPI_ICONS[def.key],
+        lowerIsBetter: def.lowerIsBetter,
+        status: kpiStatus[def.key] ?? null,
+      }
+    })
+  }, [kpis, samples, delayedVessels, hotSheds])
 
-  const assignments = currentAssignments(snapshot)
-  const dispatches = upcomingDispatches(snapshot)
-  const meters = resourceMeters(snapshot, accrual)
+  const assignments = useMemo(() => currentAssignments(snapshot), [snapshot])
+  const dispatches = useMemo(() => upcomingDispatches(snapshot), [snapshot])
+  const meters = useMemo(() => resourceMeters(snapshot, accrual), [snapshot, accrual])
 
   // Chart inputs are recomputed only when their underlying data can change,
   // so Recharts does not re-render at simulation tick rate.
@@ -305,28 +321,34 @@ export default function CommandCenterPage() {
     [samples],
   )
 
-  const inspect = (selection: Selection) => {
-    focusObject(selection)
-    navigate('/digital-twin')
-  }
+  const inspect = useCallback(
+    (selection: Selection) => {
+      focusObject(selection)
+      navigate('/digital-twin')
+    },
+    [focusObject, navigate],
+  )
 
-  const openInsight = (insight: Insight) => {
-    const link = insight.link
-    if (!link) return
-    if (link.kind === 'ship') {
-      navigate('/operations/ships')
-      return
-    }
-    if (link.kind === 'container') {
-      navigate('/operations/tracking')
-      return
-    }
-    if (link.kind === 'warehouse') {
-      navigate('/operations/warehouse')
-      return
-    }
-    inspect({ kind: link.kind, id: link.id })
-  }
+  const openInsight = useCallback(
+    (insight: Insight) => {
+      const link = insight.link
+      if (!link) return
+      if (link.kind === 'ship') {
+        navigate('/operations/ships')
+        return
+      }
+      if (link.kind === 'container') {
+        navigate('/operations/tracking')
+        return
+      }
+      if (link.kind === 'warehouse') {
+        navigate('/operations/warehouse')
+        return
+      }
+      inspect({ kind: link.kind, id: link.id })
+    },
+    [navigate, inspect],
+  )
 
   const activeVessels = ships.filter((ship) =>
     ['Approaching', 'Arrived', 'Berthed', 'Loading', 'Delayed'].includes(ship.status),

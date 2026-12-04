@@ -42,8 +42,13 @@ class SimulationWsManager {
   private intentionallyClosed = true
   private reconnectTimer: number | null = null
   private heartbeatTimer: number | null = null
+  private staleGraceTimer: number | null = null
   private reconnectAttempt = 0
   private lastActivityMs = 0
+
+  isConnected(): boolean {
+    return Boolean(this.socket && this.socket.readyState === WebSocket.OPEN)
+  }
 
   connect(callbacks: WsCallbacks, isRetry = false) {
     this.clearTimers()
@@ -89,6 +94,10 @@ class SimulationWsManager {
     ws.onmessage = (event) => {
       if (this.socket !== ws || this.intentionallyClosed) return
       this.lastActivityMs = performance.now()
+      if (this.staleGraceTimer !== null) {
+        window.clearTimeout(this.staleGraceTimer)
+        this.staleGraceTimer = null
+      }
       try {
         const parsed = JSON.parse(String(event.data)) as BackendWsMessage
         this.callbacks?.onMessage(parsed)
@@ -161,8 +170,23 @@ class SimulationWsManager {
   private startHeartbeat() {
     this.heartbeatTimer = window.setInterval(() => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return
+      const activeSocket = this.socket
       if (performance.now() - this.lastActivityMs > STALE_TIMEOUT_MS) {
-        this.socket.close(4000, 'Heartbeat timeout')
+        // Probe once with a bounded awake grace window before closing so tab throttling or
+        // heavy GPU/main-thread work does not falsely terminate a healthy WebSocket.
+        if (this.staleGraceTimer === null) {
+          this.send({ type: 'heartbeat' })
+          this.staleGraceTimer = window.setTimeout(() => {
+            this.staleGraceTimer = null
+            if (
+              this.socket === activeSocket &&
+              activeSocket.readyState === WebSocket.OPEN &&
+              performance.now() - this.lastActivityMs > STALE_TIMEOUT_MS
+            ) {
+              activeSocket.close(4000, 'Heartbeat timeout')
+            }
+          }, 5000)
+        }
         return
       }
       this.send({ type: 'heartbeat' })
@@ -177,6 +201,10 @@ class SimulationWsManager {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
+    }
+    if (this.staleGraceTimer !== null) {
+      window.clearTimeout(this.staleGraceTimer)
+      this.staleGraceTimer = null
     }
   }
 }

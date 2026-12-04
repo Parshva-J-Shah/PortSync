@@ -52,6 +52,7 @@ class RecoveryService:
         self._whatif_seq = 0
 
     def reset_session_state(self) -> None:
+        self.automatic_mode_enabled = False
         self._disruptions.clear()
         self._plans.clear()
         self.repo.clear_recovery_session(self.engine.session_id)

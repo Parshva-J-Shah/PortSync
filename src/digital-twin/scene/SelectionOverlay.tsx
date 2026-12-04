@@ -86,10 +86,10 @@ export function SelectionOverlay() {
         <meshBasicMaterial color={color} transparent opacity={0.18} side={THREE.DoubleSide} depthWrite={false} />
       </mesh>
       <group ref={label}>
-        <Html position={[0, 0, 0]} center distanceFactor={420} zIndexRange={[40, 0]} className="ps-label">
+        <Html position={[0, 0, 0]} center distanceFactor={420} zIndexRange={[40, 0]} eps={2} className="ps-label">
           <div
-            className="flex items-center gap-1.5 rounded-full border px-2 py-0.5 backdrop-blur-sm"
-            style={{ borderColor: `${color}66`, background: 'rgba(4,18,28,0.9)', color }}
+            className="flex items-center gap-1.5 rounded-full border px-2 py-0.5"
+            style={{ borderColor: `${color}66`, background: 'rgba(4,18,28,0.92)', color }}
           >
             <span className="h-1 w-1 rounded-full" style={{ background: color }} />
             <span className="text-[9.5px] font-medium tracking-wide">{name}</span>

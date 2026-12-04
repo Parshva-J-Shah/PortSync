@@ -402,10 +402,9 @@ export function AppShell() {
 
   useEffect(() => {
     if (appMode !== 'connected') return
-    void refreshTelemetry()
     const timer = window.setInterval(() => {
-      void refreshTelemetry()
-    }, 5000)
+      void refreshTelemetry({ includeAnalytics: false, minIntervalMs: 12000 })
+    }, 15000)
     return () => window.clearInterval(timer)
   }, [appMode, refreshTelemetry])
 

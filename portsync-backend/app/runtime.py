@@ -156,6 +156,7 @@ class BackendRuntime:
 
     async def stop_background_loop(self) -> None:
         self._stop_event.set()
+        await self.ws_manager.close_all()
         if self._ticker_task is not None:
             self._ticker_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -164,6 +165,7 @@ class BackendRuntime:
 
     async def _run_ticker(self) -> None:
         last_wall = time.monotonic()
+        last_session_persist = last_wall
         interval = max(0.05, self.settings.tick_interval_seconds)
         while not self._stop_event.is_set():
             await asyncio.sleep(interval)
@@ -175,15 +177,17 @@ class BackendRuntime:
             async with self._lock:
                 if self.engine.mode == "running":
                     state, new_events = self.engine.tick_realtime(wall_dt)
-                    self.repo.upsert_session(
-                        session_id=self.engine.session_id,
-                        scenario_id=state.scenario_id,
-                        seed=state.seed,
-                        sim_time=state.sim_time,
-                        mode=state.mode,
-                        speed=state.speed,
-                        source=state.source,
-                    )
+                    if new_events or (now - last_session_persist >= 2.0):
+                        last_session_persist = now
+                        self.repo.upsert_session(
+                            session_id=self.engine.session_id,
+                            scenario_id=state.scenario_id,
+                            seed=state.seed,
+                            sim_time=state.sim_time,
+                            mode=state.mode,
+                            speed=state.speed,
+                            source=state.source,
+                        )
                     if new_events:
                         self.repo.append_events(self.engine.session_id, new_events)
                     if self.ws_manager.client_count > 0:
