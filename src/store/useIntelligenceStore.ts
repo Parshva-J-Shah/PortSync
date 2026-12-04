@@ -14,13 +14,14 @@ import { DISRUPTION_BY_KIND } from '@/simulation/recovery'
 import type { KpiValues } from '@/simulation/kpis'
 import { usePortStore } from '@/store/usePortStore'
 
-export type DecisionStatus = 'committed' | 'rejected'
+export type DecisionStatus = 'committed' | 'advisory' | 'rejected'
 export type DecisionMode = 'manual' | 'automatic'
 
 export interface DecisionRecord {
   id: string
   category: AllocationCategoryId
   categoryLabel: string
+  taskId?: string
   resource: string
   resourceLabel: string
   previous: string
@@ -60,6 +61,7 @@ interface IntelligenceState {
     previous: string
     reason: string
     at: number
+    status?: 'committed' | 'advisory'
     mode?: DecisionMode
   }) => DecisionRecord
   rejectRecommendation: (args: {
@@ -72,6 +74,7 @@ interface IntelligenceState {
   applyDisruption: (args: {
     kind: DisruptionType
     targetId: string | null
+    affectedTruckId?: string | null
     minutes: number
     at: number
     baseline: KpiValues
@@ -110,18 +113,19 @@ export const useIntelligenceStore = create<IntelligenceState>()((set, get) => ({
 
   setFocus: (id) => set({ focus: id }),
 
-  commitAllocation: ({ category, candidate, previous, reason, at, mode = 'manual' }) => {
+  commitAllocation: ({ category, candidate, previous, reason, at, status = 'committed', mode = 'manual' }) => {
     const record: DecisionRecord = {
       id: nextId('alloc'),
       category: category.id,
       categoryLabel: category.title,
+      taskId: category.task.id,
       resource: candidate.id,
       resourceLabel: candidate.label,
       previous,
       reason,
       score: candidate.score,
       at,
-      status: 'committed',
+      status,
       mode,
     }
     set((state) => ({ decisions: [record, ...state.decisions].slice(0, 60) }))
@@ -133,6 +137,7 @@ export const useIntelligenceStore = create<IntelligenceState>()((set, get) => ({
       id: nextId('alloc'),
       category: category.id,
       categoryLabel: category.title,
+      taskId: category.task.id,
       resource: candidate.id,
       resourceLabel: candidate.label,
       previous: '—',
@@ -146,13 +151,14 @@ export const useIntelligenceStore = create<IntelligenceState>()((set, get) => ({
     return record
   },
 
-  applyDisruption: ({ kind, targetId, minutes, at, baseline, note }) => {
+  applyDisruption: ({ kind, targetId, affectedTruckId, minutes, at, baseline, note }) => {
     const spec = DISRUPTION_BY_KIND[kind]
     const record: DisruptionRecord = {
       id: nextId('dis'),
       kind,
       label: spec.label,
       targetId,
+      affectedTruckId,
       minutes,
       appliedAt: at,
       baseline,
@@ -279,10 +285,12 @@ usePortStore.subscribe((state, prevState) => {
 /** Human-readable count for the intelligence header. */
 export function decisionSummary(decisions: DecisionRecord[]) {
   const committed = decisions.filter((entry) => entry.status === 'committed')
+  const advisory = decisions.filter((entry) => entry.status === 'advisory')
   return {
     total: decisions.length,
     committed: committed.length,
-    rejected: decisions.length - committed.length,
+    advisory: advisory.length,
+    rejected: decisions.filter((entry) => entry.status === 'rejected').length,
     manual: committed.filter((entry) => entry.mode === 'manual').length,
     automatic: committed.filter((entry) => entry.mode === 'automatic').length,
   }

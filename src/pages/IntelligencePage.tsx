@@ -59,6 +59,10 @@ export default function IntelligencePage() {
                 <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">Committed</div>
               </div>
               <div className="leading-none">
+                <div className="font-mono text-[11px] text-ink">{summary.advisory}</div>
+                <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">Advisory</div>
+              </div>
+              <div className="leading-none">
                 <div className="font-mono text-[11px] text-ink">{summary.rejected}</div>
                 <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">Rejected</div>
               </div>

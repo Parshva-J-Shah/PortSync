@@ -38,6 +38,27 @@ const STATUS_TONE = {
 
 type Flash = { tone: 'positive' | 'critical'; message: string } | null
 
+type PendingCommit = {
+  categoryId: AllocationCategoryId
+  taskId: string
+  candidateId: string
+  label: string
+  willMutate: boolean
+}
+
+function actionWillMutate(category: AllocationCategory, s: SimSnapshot): boolean {
+  const apply = category.apply
+  if (apply.kind === 'reassignBerth') {
+    const ship = s.ships.find((v) => v.id === apply.shipId)
+    return Boolean(ship && ship.berthId !== apply.berthId)
+  }
+  if (apply.kind === 'assignDriver') {
+    const truck = s.trucks.find((v) => v.id === apply.truckId)
+    return Boolean(truck && truck.driverId !== (apply.driverId ?? null))
+  }
+  return false
+}
+
 function previousAssignment(category: AllocationCategory, s: SimSnapshot): string {
   switch (category.id) {
     case 'berth': {
@@ -186,6 +207,7 @@ export function AllocationWorkspace() {
   const [inspectId, setInspectId] = useState<string | null>(null)
   const [previewing, setPreviewing] = useState(false)
   const [dialog, setDialog] = useState<'commit' | 'reject' | null>(null)
+  const [pendingCommit, setPendingCommit] = useState<PendingCommit | null>(null)
   const [rejectReason, setRejectReason] = useState('Window not confirmed yet')
   const [flash, setFlash] = useState<Flash>(null)
 
@@ -194,52 +216,104 @@ export function AllocationWorkspace() {
     compared.find((candidate) => candidate.id === inspectId) ?? active.recommended ?? compared[0] ?? null
 
   const previous = previousAssignment(active, snapshot)
+  const willMutate = actionWillMutate(active, snapshot)
   const duplicate = decisions.find(
     (entry) =>
       entry.category === active.id &&
+      (entry.taskId === undefined || entry.taskId === active.task.id) &&
       entry.resource === active.recommended?.id &&
-      entry.status === 'committed' &&
-      Math.floor(entry.at) === Math.floor(simTime),
+      entry.previous === previous &&
+      entry.status !== 'rejected',
   )
 
   const selectCategory = (id: AllocationCategoryId) => {
     setFocus(id)
     setInspectId(null)
     setPreviewing(false)
+    setPendingCommit(null)
     setFlash(null)
+  }
+
+  const openCommitDialog = () => {
+    if (!active.recommended || !active.recommended.eligible) return
+    setPendingCommit({
+      categoryId: active.id,
+      taskId: active.task.id,
+      candidateId: active.recommended.id,
+      label: active.recommended.label,
+      willMutate,
+    })
+    setDialog('commit')
   }
 
   const commit = () => {
     const candidate = active.recommended
-    if (!candidate || !candidate.eligible) return
+    if (
+      !candidate ||
+      !candidate.eligible ||
+      (pendingCommit &&
+        (active.id !== pendingCommit.categoryId ||
+          active.task.id !== pendingCommit.taskId ||
+          candidate.id !== pendingCommit.candidateId ||
+          willMutate !== pendingCommit.willMutate))
+    ) {
+      if (candidate) {
+        rejectRecommendation({
+          category: active,
+          candidate,
+          reason: 'Stale recommendation: live simulation state changed before confirm',
+          at: simTime,
+        })
+      }
+      setFlash({
+        tone: 'critical',
+        message: 'Recommendation became stale because live simulation state changed before confirmation and was rejected.',
+      })
+      setPendingCommit(null)
+      setDialog(null)
+      return
+    }
+
     const apply = active.apply
     let applied = true
-    let detail = 'Decision recorded against the live clock.'
+    let mutated = false
+    let detail = 'Advisory decision recorded against the live clock (no live entity state changed).'
 
-    if (apply.kind === 'reassignBerth') {
+    if (apply.kind === 'reassignBerth' && willMutate) {
       reassignBerth(apply.shipId, apply.berthId)
       const ship = usePortStore.getState().ships.find((v) => v.id === apply.shipId)
       applied = ship?.berthId === apply.berthId
+      mutated = applied
       detail = applied
-        ? `Re-berth committed through the Phase 4 workflow.`
-        : 'The berth workflow rejected this reassignment — the window changed before commit.'
-    } else if (apply.kind === 'assignDriver') {
+        ? 'Re-berth committed through the Phase 4 workflow (entity berthId updated).'
+        : 'The berth workflow rejected this reassignment — constraints changed before commit.'
+    } else if (apply.kind === 'assignDriver' && willMutate) {
       assignDriver(apply.truckId, apply.driverId)
       const truck = usePortStore.getState().trucks.find((v) => v.id === apply.truckId)
       applied = truck?.driverId === (apply.driverId ?? null)
-      detail = applied ? 'Driver pairing written to live state.' : 'The pairing was rejected by the duty rules.'
+      mutated = applied
+      detail = applied
+        ? 'Driver pairing written to live tractor and driver state.'
+        : 'The pairing was rejected by the duty or workshop maintenance rules.'
     } else {
       pushEvent({
         t: simTime,
         category: 'system',
         severity: 'info',
-        title: `Allocation committed · ${candidate.label}`,
-        detail: `${active.title}: ${candidate.label} selected with a weighted score of ${candidate.score}. ${active.note}`,
+        title: `Advisory decision recorded · ${candidate.label}`,
+        detail: `${active.title}: ${candidate.label} logged with score ${candidate.score}/100 (advisory confirmation only; no entity field modified).`,
       })
     }
 
     if (!applied) {
+      rejectRecommendation({
+        category: active,
+        candidate,
+        reason: detail,
+        at: simTime,
+      })
       setFlash({ tone: 'critical', message: detail })
+      setPendingCommit(null)
       setDialog(null)
       return
     }
@@ -250,16 +324,24 @@ export function AllocationWorkspace() {
       previous,
       reason: active.task.detail,
       at: simTime,
+      status: mutated ? 'committed' : 'advisory',
     })
+    setPendingCommit(null)
     setDialog(null)
     setPreviewing(false)
-    setFlash({ tone: 'positive', message: `${candidate.label} allocated. ${detail}` })
+    setFlash({
+      tone: 'positive',
+      message: mutated
+        ? `${candidate.label} allocated. ${detail}`
+        : `${candidate.label} advisory decision recorded. ${detail}`,
+    })
   }
 
   const reject = () => {
     const candidate = active.recommended
     if (!candidate) return
     rejectRecommendation({ category: active, candidate, reason: rejectReason, at: simTime })
+    setPendingCommit(null)
     setDialog(null)
     setFlash({ tone: 'critical', message: `Recommendation for ${candidate.label} rejected — ${rejectReason.toLowerCase()}.` })
   }
@@ -407,9 +489,9 @@ export function AllocationWorkspace() {
                   <p className="mt-1 text-[10.5px] leading-snug text-ink/85">{active.recommended.label}</p>
                 </div>
                 <div className="rounded-lg border border-white/[0.07] bg-white/[0.025] px-2.5 py-2">
-                  <p className="hud-label">Commit effect</p>
+                  <p className="hud-label">Action mode</p>
                   <p className="mt-1 text-[10.5px] leading-snug text-ink/85">
-                    {active.apply.kind === 'record' ? 'Recorded against the live clock' : 'Writes live entity state'}
+                    {willMutate ? 'Updates live entity state' : 'Advisory log only (no entity change)'}
                   </p>
                 </div>
               </div>
@@ -449,18 +531,24 @@ export function AllocationWorkspace() {
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => setDialog('commit')}
+                  onClick={openCommitDialog}
                   disabled={!active.recommended.eligible || Boolean(duplicate)}
                 >
-                  {duplicate ? 'Committed this window' : 'Commit allocation'}
+                  {duplicate
+                    ? willMutate
+                      ? 'Committed this window'
+                      : 'Recorded this window'
+                    : willMutate
+                      ? 'Commit allocation'
+                      : 'Record advisory decision'}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setDialog('reject')}>
                   Reject
                 </Button>
                 <span className="ml-auto text-[9.5px] text-muted/55">
-                  {active.apply.kind === 'record'
-                    ? 'This decision is recorded, not enforced on the model.'
-                    : 'Committing writes the assignment to live state.'}
+                  {willMutate
+                    ? 'Committing updates the live entity assignment.'
+                    : 'Advisory record only — live entity fields are unchanged.'}
                 </span>
               </div>
               {active.status === 'blocked' ? (
@@ -565,8 +653,23 @@ export function AllocationWorkspace() {
                       <ScoreBadge score={entry.score} size={10.5} />
                     </td>
                     <td className="px-3 py-1.5 text-right">
-                      <Badge tone={entry.status === 'committed' ? 'positive' : 'critical'} className="px-1.5 py-0 text-[9px]">
-                        {entry.status === 'committed' ? `${entry.mode === 'automatic' ? 'auto' : 'committed'}` : 'rejected'}
+                      <Badge
+                        tone={
+                          entry.status === 'committed'
+                            ? 'positive'
+                            : entry.status === 'advisory'
+                              ? 'active'
+                              : 'critical'
+                        }
+                        className="px-1.5 py-0 text-[9px]"
+                      >
+                        {entry.status === 'committed'
+                          ? entry.mode === 'automatic'
+                            ? 'auto'
+                            : 'committed'
+                          : entry.status === 'advisory'
+                            ? 'advisory'
+                            : 'rejected'}
                       </Badge>
                     </td>
                   </tr>
@@ -589,15 +692,18 @@ export function AllocationWorkspace() {
 
       <ConfirmDialog
         open={dialog === 'commit'}
-        title="Commit this allocation?"
+        title={pendingCommit?.willMutate ? 'Commit this allocation?' : 'Record advisory decision?'}
         description={
           active.recommended
             ? `${active.recommended.label} · score ${active.recommended.score}/100 for ${active.title.toLowerCase()}.`
             : undefined
         }
-        confirmLabel="Commit allocation"
+        confirmLabel={pendingCommit?.willMutate ? 'Commit allocation' : 'Record advisory decision'}
         onConfirm={commit}
-        onCancel={() => setDialog(null)}
+        onCancel={() => {
+          setPendingCommit(null)
+          setDialog(null)
+        }}
       >
         <div className="space-y-1.5">
           <p>
@@ -607,9 +713,9 @@ export function AllocationWorkspace() {
             New: <span className="text-ink/85">{active.recommended?.label ?? '—'}</span>
           </p>
           <p className="text-[10.5px] text-muted/70">
-            {active.apply.kind === 'record'
-              ? 'This category has no enforceable field in the prototype model, so the decision is recorded against the simulation clock and written to the event log.'
-              : 'This writes the assignment to live simulation state immediately, even while the clock is paused.'}
+            {pendingCommit?.willMutate
+              ? 'This writes the assignment to live simulation state immediately, even while the clock is paused.'
+              : 'This recommendation is an advisory confirmation only (no entity assignment field is modified); it logs to decision history and the event timeline.'}
           </p>
         </div>
       </ConfirmDialog>

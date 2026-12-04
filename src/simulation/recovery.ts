@@ -122,6 +122,8 @@ export interface DisruptionRecord {
   kind: DisruptionType
   label: string
   targetId: string | null
+  /** Pre-injection tractor paired to an unavailable driver (retained after seat release). */
+  affectedTruckId?: string | null
   minutes: number
   appliedAt: number
   /** KPI snapshot captured immediately before the injection — the original plan. */
@@ -269,7 +271,11 @@ export function analyseImpact(s: SimSnapshot, d: DisruptionRecord): ImpactAnalys
     case 'driver_unavailable': {
       const driver = s.drivers.find((dr) => dr.id === d.targetId)
       if (!driver) return empty
-      const truck = s.trucks.find((v) => v.id === driver.assignedVehicleId) ?? null
+      const truckId = d.affectedTruckId ?? driver.assignedVehicleId
+      const truck =
+        (truckId ? s.trucks.find((v) => v.id === truckId) : null) ??
+        s.trucks.find((v) => !v.maintenance && !v.driverId) ??
+        null
       const boxes = truck ? s.containers.filter((container) => container.truckId === truck.id) : []
       return {
         headline: `${driver.name} off duty${truck ? ` · ${truck.id} unseated` : ''}`,
@@ -634,12 +640,24 @@ export function buildRecoveryPlans(s: SimSnapshot, d: DisruptionRecord): Recover
 
     case 'driver_unavailable': {
       const truck = impact.tractors[0]
-      const freeDriver = s.drivers.find((driver) => driver.status === 'On Duty' && !driver.assignedVehicleId)
+      const maintTruckIds = new Set(s.trucks.filter((v) => v.maintenance).map((v) => v.id))
+      const freeDriver =
+        s.drivers.find((driver) => driver.status === 'On Duty' && !driver.assignedVehicleId) ??
+        s.drivers.find(
+          (driver) =>
+            driver.status === 'On Duty' &&
+            driver.assignedVehicleId !== null &&
+            maintTruckIds.has(driver.assignedVehicleId),
+        )
       if (truck && freeDriver) {
+        const parkedOnMaint =
+          freeDriver.assignedVehicleId && maintTruckIds.has(freeDriver.assignedVehicleId)
         push({
           id: 'cover-seat',
           title: `Seat ${freeDriver.name} in ${truck.id}`,
-          reason: `${freeDriver.name} is on duty and unassigned; the affected unit is otherwise idle.`,
+          reason: parkedOnMaint
+            ? `${freeDriver.name} is on duty on maintenance unit ${freeDriver.assignedVehicleId} and can move to active unit ${truck.id}.`
+            : `${freeDriver.name} is on duty and unassigned; the affected unit is otherwise idle.`,
           feasibility: 0.85,
           feasibilityNote: 'Direct application of the Phase 4 driver pairing rules.',
           expectedImpact: 'Returns the unit to the dispatch pool with a qualified driver.',
@@ -887,7 +905,11 @@ export function projectSnapshot(s: SimSnapshot, plan: RecoveryPlan | null): SimS
         break
       case 'assignDriver':
         next.trucks = next.trucks.map((truck) =>
-          truck.id === action.truckId ? { ...truck, driverId: action.driverId ?? null } : truck,
+          truck.id === action.truckId
+            ? { ...truck, driverId: action.driverId ?? null }
+            : action.driverId && truck.driverId === action.driverId
+              ? { ...truck, driverId: null }
+              : truck,
         )
         next.drivers = next.drivers.map((driver) =>
           driver.id === action.driverId

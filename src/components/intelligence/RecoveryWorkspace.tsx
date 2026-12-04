@@ -155,8 +155,13 @@ export function RecoveryWorkspace() {
         return cranes.some((c) => c.id === id && c.failed)
       case 'tractor_breakdown':
         return trucks.some((t) => t.id === id && t.maintenance)
-      case 'driver_unavailable':
-        return drivers.some((d) => d.id === id && d.status !== 'On Duty')
+      case 'driver_unavailable': {
+        const driverOut = drivers.some((d) => d.id === id && d.status !== 'On Duty')
+        const truckUncovered = disruption.affectedTruckId
+          ? trucks.some((t) => t.id === disruption.affectedTruckId && !t.maintenance && !t.driverId)
+          : false
+        return driverOut && truckUncovered
+      }
       case 'berth_unavailable':
         return berths.some((b) => b.id === id && (b.status === 'Unavailable' || b.status === 'Maintenance'))
       case 'vessel_delay':
@@ -215,15 +220,75 @@ export function RecoveryWorkspace() {
     }
   }
 
+  const verifyActionApplied = (action: RecoveryAction): boolean => {
+    const post = usePortStore.getState()
+    switch (action.kind) {
+      case 'repairCrane':
+        return !post.cranes.find((c) => c.id === action.craneId)?.failed
+      case 'returnTruck':
+        return !post.trucks.find((t) => t.id === action.truckId)?.maintenance
+      case 'assignDriver':
+        return post.trucks.find((t) => t.id === action.truckId)?.driverId === (action.driverId ?? null)
+      case 'reassignBerth':
+        return post.ships.find((s) => s.id === action.shipId)?.berthId === action.berthId
+      case 'reopenBerth': {
+        const b = post.berths.find((x) => x.id === action.berthId)
+        return Boolean(b && b.status !== 'Unavailable' && b.status !== 'Maintenance')
+      }
+      case 'releaseHold':
+        return post.ships.find((s) => s.id === action.shipId)?.status !== 'Delayed'
+      case 'holdArrivals':
+      case 'record':
+      default:
+        return true
+    }
+  }
+
   const executePlan = (plan: RecoveryPlan, mode: 'manual' | 'automatic') => {
-    plan.actions.forEach(executeAction)
+    const pre = usePortStore.getState()
+    const rollbackState = {
+      ships: pre.ships,
+      berths: pre.berths,
+      cranes: pre.cranes,
+      trucks: pre.trucks,
+      drivers: pre.drivers,
+    }
+    const hasStateAction = plan.actions.some((action) => action.kind !== 'record')
+    let failedAction: RecoveryAction | null = null
+
+    for (const action of plan.actions) {
+      executeAction(action)
+      if (!verifyActionApplied(action)) {
+        failedAction = action
+        break
+      }
+    }
+
     const nowT = usePortStore.getState().simTime
+    if (failedAction) {
+      usePortStore.setState(rollbackState)
+      pushEvent({
+        t: nowT,
+        category: 'system',
+        severity: 'critical',
+        title: `Recovery rolled back · ${plan.title}`,
+        detail: `Action "${failedAction.label}" failed live feasibility validation; pre-execution state restored.`,
+      })
+      setFlash({
+        tone: 'critical',
+        message: `Recovery rolled back: "${failedAction.label}" could not be validated against the current state.`,
+      })
+      setPendingPlan(null)
+      return
+    }
+
     approvePlan(plan, nowT)
     markExecuted(plan, nowT)
     setFlash({
       tone: 'positive',
-      message:
-        mode === 'automatic'
+      message: !hasStateAction
+        ? `Advisory recovery decision recorded: ${plan.title} (no entity fields modified).`
+        : mode === 'automatic'
           ? `Automatic recovery applied: ${plan.title}. Every action is logged in the recovery timeline.`
           : `Recovery executed: ${plan.title}.`,
     })
@@ -233,7 +298,7 @@ export function RecoveryWorkspace() {
         category: 'system',
         severity: 'warning',
         title: `Automatic recovery · ${plan.title}`,
-        detail: `Armed auto-recovery executed ${plan.actions.length} action${plan.actions.length === 1 ? '' : 's'} after a simulated disruption. Operator-armed mode, fully logged.`,
+        detail: `Armed auto-recovery ${hasStateAction ? 'executed' : 'recorded'} ${plan.actions.length} action${plan.actions.length === 1 ? '' : 's'} after a simulated disruption. Operator-armed mode, fully logged.`,
       })
     }
     setPendingPlan(null)
@@ -241,8 +306,21 @@ export function RecoveryWorkspace() {
 
   const inject = () => {
     if (!disruption && !effectiveTarget && spec.targetKind !== 'none') return
-    const baseline = computeKpis(snapshot, useAnalyticsStore.getState().accrual)
     const target = spec.targetKind === 'none' ? null : effectiveTarget
+    if (disruption && disruption.kind === kind && disruption.targetId === target) {
+      setConfirmOpen(false)
+      setFlash({
+        tone: 'critical',
+        message: `${spec.label}${target ? ` (${target})` : ''} is already active. Execute a recovery plan or clear the disruption before injecting again.`,
+      })
+      return
+    }
+
+    const baseline = computeKpis(snapshot, useAnalyticsStore.getState().accrual)
+    const affectedTruckId =
+      kind === 'driver_unavailable' && target
+        ? drivers.find((d) => d.id === target)?.assignedVehicleId ?? null
+        : null
 
     switch (kind) {
       case 'crane_failure':
@@ -274,6 +352,7 @@ export function RecoveryWorkspace() {
     const record = applyDisruption({
       kind,
       targetId: target,
+      affectedTruckId,
       minutes,
       at: simTime,
       baseline,
