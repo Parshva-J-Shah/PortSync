@@ -10,13 +10,18 @@ import {
   Boxes,
   Radio,
   Info,
+  Wifi,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
+import { API_BASE_URL } from '@/api/contracts'
 import { resetSimulation } from '@/simulation/loop'
 import { BrandMark } from '@/components/Brand'
 import { SimulationControls, SimulationClock } from '@/components/SimControls'
-import { Badge, IconButton, Popover, Tip } from '@/components/ui/Primitives'
+import { Badge, Button, IconButton, Popover, Tip } from '@/components/ui/Primitives'
 import { formatSimClock } from '@/utils/format'
 import { cn } from '@/utils/math'
 
@@ -32,9 +37,9 @@ const ROADMAP = [
   { phase: 'Phase 2', title: '3D digital twin', detail: 'State-driven port, cameras, layers, object inspection.', state: 'complete' },
   { phase: 'Phase 3', title: 'Command centre', detail: 'KPI band, simulation charts, alerts, activity timeline.', state: 'complete' },
   { phase: 'Phase 4', title: 'Operational workflows', detail: 'Ships & docks, resources, tracking, warehouse dispatch.', state: 'complete' },
-  { phase: 'Phase 5', title: 'Allocation intelligence', detail: 'Explainable weighted allocation, comparison and decision history.', state: 'complete' },
-  { phase: 'Phase 6', title: 'Self-healing recovery', detail: 'Disruption simulation, recovery plans, delay ripple, what-if and race view.', state: 'complete' },
-  { phase: 'Phase 7', title: 'Proof & polish', detail: 'Race view, analytics, judge mode, guided tour.', state: 'planned' },
+  { phase: 'Phase 5', title: 'Allocation intelligence', detail: 'Explainable weighted allocation, weight tuning and audit history.', state: 'complete' },
+  { phase: 'Phase 6', title: 'Self-healing recovery', detail: 'Disruption injection, delay ripple, recovery plans and rollback guard.', state: 'complete' },
+  { phase: 'Phase 7', title: 'Full-stack & proof', detail: 'Race view, multi-seed evaluation, analytics, CSV exports, FastAPI/SimPy.', state: 'complete' },
 ]
 
 function NotificationBell() {
@@ -107,7 +112,7 @@ function RoadmapButton({ compact = false }: { compact?: boolean }) {
           <div className="border-b border-white/[0.07] px-3.5 py-2.5">
             <p className="text-[12.5px] font-semibold text-ink">Delivery phases</p>
             <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted">
-              This build ships Phases 1–6 in full. Later phases are scheduled, not stubbed.
+              Full-stack Phases 1–7 active with Connected Backend and Local Demo modes (all data simulated).
             </p>
           </div>
           <ul className="max-h-[360px] overflow-y-auto p-2 scroll-thin">
@@ -143,12 +148,23 @@ function RoadmapButton({ compact = false }: { compact?: boolean }) {
 function CompactControls() {
   const mode = usePortStore((s) => s.mode)
   const toggleRun = usePortStore((s) => s.toggleRun)
+  const appMode = useBackendStore((s) => s.appMode)
+  const sendControl = useBackendStore((s) => s.sendControl)
+
+  const handleToggle = () => {
+    if (appMode === 'connected') {
+      void sendControl(mode === 'running' ? 'pause' : 'resume')
+    } else if (appMode === 'demo') {
+      toggleRun()
+    }
+  }
+
   return (
     <div className="flex items-center gap-1.5 sm:hidden">
       <IconButton
         icon={mode === 'running' ? Pause : Play}
         label={mode === 'running' ? 'Pause simulation' : 'Resume simulation'}
-        onClick={toggleRun}
+        onClick={handleToggle}
         active={mode === 'paused'}
       />
       <IconButton icon={Radio} label="Reset simulation" onClick={() => resetSimulation()} />
@@ -156,7 +172,109 @@ function CompactControls() {
   )
 }
 
+function ModeSwitcherPill() {
+  const appMode = useBackendStore((s) => s.appMode)
+  const connectionError = useBackendStore((s) => s.connectionError)
+  const connectBackend = useBackendStore((s) => s.connectBackend)
+  const switchToDemo = useBackendStore((s) => s.switchToDemo)
+
+  const label =
+    appMode === 'connected'
+      ? 'BACKEND CONNECTED'
+      : appMode === 'connecting'
+        ? 'CONNECTING…'
+        : appMode === 'connection_lost'
+          ? 'CONNECTION LOST'
+          : 'LOCAL DEMO'
+
+  const pillClass =
+    appMode === 'connected'
+      ? 'border-positive/35 bg-positive/[0.08] text-positive'
+      : appMode === 'connection_lost'
+        ? 'border-critical/40 bg-critical/[0.1] text-critical'
+        : 'border-cyan/25 bg-cyan/[0.06] text-cyan/90'
+
+  return (
+    <Popover
+      width={300}
+      trigger={({ toggle }) => (
+        <button
+          type="button"
+          onClick={toggle}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[9px] uppercase tracking-[0.11em] transition-colors hover:brightness-110',
+            pillClass,
+          )}
+          title="Switch between Backend Connected Mode and Local Demo Mode"
+        >
+          {appMode === 'connection_lost' ? (
+            <WifiOff className="h-3 w-3 shrink-0" />
+          ) : (
+            <Wifi className="h-3 w-3 shrink-0" />
+          )}
+          <span className="hidden sm:inline">{label}</span>
+          <span className="sm:hidden">{appMode === 'connected' ? 'LIVE' : appMode === 'connection_lost' ? 'OFFLINE' : 'DEMO'}</span>
+        </button>
+      )}
+    >
+      {({ close }) => (
+        <div className="space-y-2.5 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="hud-label">Execution mode</span>
+            <Badge
+              tone={
+                appMode === 'connected'
+                  ? 'positive'
+                  : appMode === 'connection_lost'
+                    ? 'critical'
+                    : 'active'
+              }
+            >
+              {label}
+            </Badge>
+          </div>
+          <p className="text-[11px] leading-relaxed text-muted">
+            {appMode === 'connected'
+              ? `Authoritative FastAPI + SimPy simulation active at ${API_BASE_URL}. Operational data remains SIMULATED.`
+              : appMode === 'connection_lost'
+                ? `Lost connection to ${API_BASE_URL}${connectionError ? `: ${connectionError}` : ''}. Retry backend connection or safely switch to Local Demo.`
+                : `Running local Zustand deterministic simulation without mutating backend state (${API_BASE_URL}).`}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {appMode !== 'connected' ? (
+              <Button
+                size="xs"
+                variant="primary"
+                icon={RefreshCw}
+                onClick={() => {
+                  void connectBackend()
+                  close()
+                }}
+              >
+                {appMode === 'connection_lost' ? 'Reconnect backend' : 'Connect backend'}
+              </Button>
+            ) : null}
+            {appMode !== 'demo' ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => {
+                  switchToDemo()
+                  close()
+                }}
+              >
+                Switch to Demo Mode
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </Popover>
+  )
+}
+
 function ProfileChip() {
+  const appMode = useBackendStore((s) => s.appMode)
   return (
     <div className="hidden items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] py-1 pl-1 pr-2.5 md:flex">
       <span className="grid h-7 w-7 place-items-center rounded-md bg-cyan/15 font-mono text-[10px] font-semibold text-cyan">
@@ -164,7 +282,9 @@ function ProfileChip() {
       </span>
       <div className="leading-none">
         <div className="text-[11px] font-medium text-ink">Harbour Master</div>
-        <div className="mt-0.5 text-[8.5px] uppercase tracking-[0.14em] text-muted/70">Demo operator</div>
+        <div className="mt-0.5 text-[8.5px] uppercase tracking-[0.14em] text-muted/70">
+          {appMode === 'connected' ? 'Backend operator' : 'Demo operator'}
+        </div>
       </div>
     </div>
   )
@@ -269,10 +389,25 @@ function MobileMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
 export function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false)
   const mode = usePortStore((s) => s.mode)
+  const appMode = useBackendStore((s) => s.appMode)
+  const connectionError = useBackendStore((s) => s.connectionError)
+  const retrying = useBackendStore((s) => s.retrying)
+  const connectBackend = useBackendStore((s) => s.connectBackend)
+  const switchToDemo = useBackendStore((s) => s.switchToDemo)
+  const refreshTelemetry = useBackendStore((s) => s.refreshTelemetry)
 
   useEffect(() => {
     setMenuOpen(false)
   }, [])
+
+  useEffect(() => {
+    if (appMode !== 'connected') return
+    void refreshTelemetry()
+    const timer = window.setInterval(() => {
+      void refreshTelemetry()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [appMode, refreshTelemetry])
 
   const navItem = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -341,6 +476,8 @@ export function AppShell() {
         </nav>
 
         <div className="ml-auto flex items-center gap-1.5">
+          <ModeSwitcherPill />
+
           <Tip
             label="Demonstration uses simulated port operations and synthetic resource data. Real-time external port integrations are not currently connected."
             align="end"
@@ -372,6 +509,30 @@ export function AppShell() {
           </button>
         </div>
       </header>
+
+      {appMode === 'connection_lost' ? (
+        <div
+          role="alert"
+          className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-critical/35 bg-critical/[0.12] px-4 py-2 text-[11px] text-ink"
+        >
+          <div className="flex items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 shrink-0 text-critical" />
+            <span>
+              <strong className="font-semibold text-critical">CONNECTION LOST:</strong>{' '}
+              {connectionError || `Unable to reach backend at ${API_BASE_URL}.`}
+              {retrying ? ' Automatic reconnect in progress…' : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button size="xs" variant="secondary" icon={RefreshCw} onClick={() => void connectBackend()}>
+              Retry connection
+            </Button>
+            <Button size="xs" variant="outline" onClick={switchToDemo}>
+              Switch to Demo Mode
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       <main className="relative min-h-0 flex-1 overflow-hidden">
         <Outlet />

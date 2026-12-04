@@ -1,7 +1,8 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from '@/layouts/AppShell'
 import { BrandMark } from '@/components/Brand'
+import { useBackendStore } from '@/store/useBackendStore'
 
 const LandingPage = lazy(() => import('@/pages/LandingPage'))
 const CommandCenterPage = lazy(() => import('@/pages/CommandCenterPage'))
@@ -28,6 +29,10 @@ function BootScreen() {
 }
 
 export default function App() {
+  useEffect(() => {
+    void useBackendStore.getState().initAutoConnect()
+  }, [])
+
   return (
     <BrowserRouter>
       <Suspense fallback={<BootScreen />}>

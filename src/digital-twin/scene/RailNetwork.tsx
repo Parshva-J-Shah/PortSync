@@ -7,6 +7,7 @@ import { trainPose } from '@/simulation/model'
 import { simClock } from '@/simulation/loop'
 import { LAYOUT } from '@/simulation/layout'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { PALETTE } from '@/digital-twin/palette'
 import { mulberry32 } from '@/simulation/rng'
 
@@ -41,10 +42,26 @@ function TrainUnit({ train, selected, labels }: { train: Train; selected: boolea
     return train.cars.map(() => palette[Math.floor(rng() * palette.length)])
   }, [train.cars])
 
-  useFrame(() => {
+  const poseInit = useRef(false)
+
+  useFrame((_, delta) => {
     if (!group.current) return
-    const pose = trainPose(train.offset, train.speedFactor, simClock.t)
-    group.current.position.x = pose.x
+    const backend = useBackendStore.getState()
+    const running = usePortStore.getState().mode === 'running'
+    const bt = backend.appMode !== 'demo' ? backend.poses?.train : undefined
+    const targetX = bt ? bt.position.x : trainPose(train.offset, train.speedFactor, simClock.t).x
+
+    if (!bt || !running || backend.appMode === 'connection_lost' || !poseInit.current) {
+      group.current.position.x = targetX
+      poseInit.current = true
+    } else {
+      const dx = targetX - group.current.position.x
+      if (Math.abs(dx) > 120) {
+        group.current.position.x = targetX
+      } else {
+        group.current.position.x += dx * Math.min(1, delta * 10)
+      }
+    }
     group.current.position.z = 0
   })
 

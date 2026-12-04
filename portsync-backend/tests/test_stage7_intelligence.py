@@ -206,6 +206,32 @@ def test_csv_exports_all_datasets(tmp_path: Path) -> None:
         missing = client.get("/api/v1/reports/unknown.csv")
         assert missing.status_code == 404
 
+        # Inject disruption + advisory recovery to verify non-empty CSV exports
+        det = client.post(
+            "/api/v1/recovery/detect",
+            json={
+                "inject": {
+                    "disruptionType": "crane_failure",
+                    "targetId": "C-01",
+                    "delayMinutes": 20,
+                }
+            },
+        )
+        assert det.status_code == 200
+        dis_id = det.json()["newlyDetected"][0]["id"]
+        client.post("/api/v1/recovery/plan", json={"disruptionId": dis_id})
+        client.post("/api/v1/recovery/execute", json={"disruptionId": dis_id, "mode": "advisory"})
+
+        dis_csv = client.get("/api/v1/reports/disruptions.csv")
+        assert dis_csv.status_code == 200
+        dis_rows = list(csv.DictReader(io.StringIO(dis_csv.text)))
+        assert len(dis_rows) >= 1 and dis_rows[0]["source"] == "SIMULATED"
+
+        rec_csv = client.get("/api/v1/reports/recovery.csv")
+        assert rec_csv.status_code == 200
+        rec_rows = list(csv.DictReader(io.StringIO(rec_csv.text)))
+        assert len(rec_rows) >= 1 and rec_rows[0]["source"] == "SIMULATED"
+
 
 def test_container_tracking_lookup_filters_and_lifecycle(tmp_path: Path) -> None:
     with _make_client(tmp_path, "containers.db") as client:

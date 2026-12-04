@@ -16,8 +16,10 @@ import { ArrowRight, BarChart3, FlaskConical, Gauge, Info, TrendingUp } from 'lu
 import { Link } from 'react-router-dom'
 import { Badge, Button, EmptyState, Panel, PanelHeader } from '@/components/ui/Primitives'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { useAnalyticsStore } from '@/simulation/analytics'
 import { useIntelligenceStore } from '@/store/useIntelligenceStore'
+import { ConnectedWhatIfWorkspace } from './ConnectedWhatIfWorkspace'
 import type { SimSnapshot } from '@/simulation/kpis'
 import {
   buildProjections,
@@ -65,6 +67,12 @@ function formatMetric(metric: MetricDef, value: number | null) {
 }
 
 export function WhatIfWorkspace() {
+  const appMode = useBackendStore((s) => s.appMode)
+  if (appMode === 'connected') return <ConnectedWhatIfWorkspace />
+  return <LocalWhatIfWorkspace />
+}
+
+function LocalWhatIfWorkspace() {
   const simTime = usePortStore((s) => s.simTime)
   const ships = usePortStore((s) => s.ships)
   const berths = usePortStore((s) => s.berths)

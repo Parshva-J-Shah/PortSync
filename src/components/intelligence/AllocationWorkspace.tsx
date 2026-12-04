@@ -15,7 +15,9 @@ import {
 import { Badge, Button, Divider, EmptyState, Panel, PanelHeader, TONE_STYLES } from '@/components/ui/Primitives'
 import { SectionLabel } from '@/components/ui/Primitives'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { useIntelligenceStore } from '@/store/useIntelligenceStore'
+import { ConnectedAllocationWorkspace } from './ConnectedAllocationWorkspace'
 import { deriveAllocation, type AllocationCategory, type AllocationCandidate, type AllocationCategoryId } from '@/simulation/allocation'
 import type { SimSnapshot } from '@/simulation/kpis'
 import { formatSimClock } from '@/utils/format'
@@ -177,6 +179,12 @@ function CompareCard({
 }
 
 export function AllocationWorkspace() {
+  const appMode = useBackendStore((s) => s.appMode)
+  if (appMode === 'connected') return <ConnectedAllocationWorkspace />
+  return <LocalAllocationWorkspace />
+}
+
+function LocalAllocationWorkspace() {
   const simTime = usePortStore((s) => s.simTime)
   const ships = usePortStore((s) => s.ships)
   const berths = usePortStore((s) => s.berths)

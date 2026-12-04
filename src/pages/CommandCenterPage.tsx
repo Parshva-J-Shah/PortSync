@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Construction,
   Container as ContainerIcon,
+  Download,
   Gauge,
   Hourglass,
   Info,
@@ -18,6 +19,8 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
+import type { ReportDataset } from '@/api/contracts'
 import { useAnalyticsStore } from '@/simulation/analytics'
 import {
   KPI_DEFS,
@@ -33,6 +36,9 @@ import {
   upcomingDispatches,
   waitingHistogram,
   type KpiKey,
+  type KpiValues,
+  type OperationalAlert,
+  type Sample,
   type SimSnapshot,
 } from '@/simulation/kpis'
 import { deriveInsights, type Insight } from '@/simulation/insights'
@@ -45,6 +51,7 @@ import {
   AssignmentsPanel,
   DispatchesPanel,
   ResourcePanel,
+  type AlertActionMeta,
 } from '@/components/command-center/Panels'
 import { CHART_COLORS, CategoryBars, ChartPanel, LegendChip, TrendChart } from '@/components/charts/ChartKit'
 import { PortScene } from '@/digital-twin/scene/PortScene'
@@ -77,8 +84,28 @@ function SectionHeading({ label, hint }: { label: string; hint: string }) {
   )
 }
 
+const REPORT_DATASETS: Array<{ key: ReportDataset; label: string }> = [
+  { key: 'vessels', label: 'Vessels CSV' },
+  { key: 'allocations', label: 'Allocations CSV' },
+  { key: 'disruptions', label: 'Disruptions CSV' },
+  { key: 'recovery', label: 'Recovery CSV' },
+  { key: 'containers', label: 'Containers CSV' },
+  { key: 'metrics', label: 'Metrics CSV' },
+]
+
+function inferEntityKind(entityId?: string | null): OperationalAlert['entityKind'] {
+  if (!entityId) return undefined
+  if (entityId.startsWith('SH-')) return 'ship'
+  if (entityId.startsWith('C-')) return 'crane'
+  if (entityId.startsWith('V-')) return 'truck'
+  if (entityId.startsWith('WH-')) return 'warehouse'
+  return undefined
+}
+
 export default function CommandCenterPage() {
   const navigate = useNavigate()
+  const [csvBusy, setCsvBusy] = useState<ReportDataset | null>(null)
+  const [csvError, setCsvError] = useState<string | null>(null)
 
   const simTime = usePortStore((s) => s.simTime)
   const ships = usePortStore((s) => s.ships)
@@ -92,16 +119,93 @@ export default function CommandCenterPage() {
   const events = usePortStore((s) => s.events)
   const focusObject = usePortStore((s) => s.focusObject)
 
-  const samples = useAnalyticsStore((s) => s.samples)
+  const localSamples = useAnalyticsStore((s) => s.samples)
   const accrual = useAnalyticsStore((s) => s.accrual)
+
+  const appMode = useBackendStore((s) => s.appMode)
+  const analytics = useBackendStore((s) => s.analytics)
+  const alertsData = useBackendStore((s) => s.alertsData)
+  const acknowledgeAlert = useBackendStore((s) => s.acknowledgeAlert)
+  const resolveAlert = useBackendStore((s) => s.resolveAlert)
+  const downloadCsvReport = useBackendStore((s) => s.downloadCsvReport)
+  const isConnected = appMode === 'connected'
 
   const snapshot: SimSnapshot = useMemo(
     () => ({ simTime, ships, berths, cranes, trucks, drivers, containers, warehouses, train }),
     [simTime, ships, berths, cranes, trucks, drivers, containers, warehouses, train],
   )
 
-  const kpis = computeKpis(snapshot, accrual)
-  const alerts = operationalAlerts(snapshot)
+  const localKpis = computeKpis(snapshot, accrual)
+  const kpis: KpiValues = useMemo(() => {
+    if (!isConnected || !analytics?.currentKpis) return localKpis
+    const ck = analytics.currentKpis as unknown as Record<string, unknown>
+    const num = (k: string, alt?: string, fb = 0) => Number(ck[k] ?? (alt ? ck[alt] : undefined) ?? fb)
+    return {
+      activeShips: num('activeShips', undefined, localKpis.activeShips),
+      availableBerths: num('availableBerths', undefined, localKpis.availableBerths),
+      craneUtilization: num('craneUtilization', undefined, localKpis.craneUtilization),
+      availableVehicles: num('availableVehicles', undefined, localKpis.availableVehicles),
+      throughputTEU: num('throughputTEU', 'throughputTeu', localKpis.throughputTEU),
+      avgTurnaround: num('avgTurnaround', undefined, localKpis.avgTurnaround),
+      avgContainerWait: num('avgContainerWait', undefined, localKpis.avgContainerWait),
+      warehouseOccupancy: num('warehouseOccupancy', undefined, localKpis.warehouseOccupancy),
+      fleetAvailability: num('fleetAvailability', undefined, localKpis.fleetAvailability),
+      healthScore: num('healthScore', undefined, localKpis.healthScore),
+    }
+  }, [isConnected, analytics, localKpis])
+
+  const samples: Sample[] = useMemo(() => {
+    if (!isConnected) return localSamples
+    if (!analytics || analytics.insufficientData) return []
+    const ck = analytics.currentKpis as unknown as Record<string, unknown>
+    return analytics.throughputOverTime.map((tp, idx) => {
+      const ut = analytics.utilizationTimeSeries[idx]
+      return {
+        t: tp.t,
+        activeShips: Number(ck.activeShips ?? 0),
+        availableBerths: Number(ck.availableBerths ?? 0),
+        craneUtilization: ut?.craneUtilizationPct ?? 0,
+        availableVehicles: Number(ck.availableVehicles ?? 0),
+        throughputTEU: Number(tp.throughputTEU ?? tp.throughputTeu ?? 0),
+        avgTurnaround: tp.avgTurnaroundMin,
+        avgContainerWait: tp.avgContainerWaitMin,
+        warehouseOccupancy: ut?.warehouseOccupancyPct ?? 0,
+        fleetAvailability: Number(ck.fleetAvailability ?? 0),
+        healthScore: ut?.healthScore ?? 0,
+        vehicleUtilization: ut?.vehicleUtilizationPct ?? 0,
+        dockOccupancy: ut?.dockOccupancyPct ?? 0,
+      }
+    })
+  }, [isConnected, analytics, localSamples])
+
+  const { alerts, alertActionMeta } = useMemo(() => {
+    if (!isConnected || !alertsData) {
+      return { alerts: operationalAlerts(snapshot), alertActionMeta: undefined }
+    }
+    const meta: Record<string, AlertActionMeta> = {}
+    const mapped: OperationalAlert[] = alertsData.alerts
+      .filter((a) => !a.resolved)
+      .map((a) => {
+        meta[a.id] = {
+          acknowledged: a.acknowledged,
+          resolved: a.resolved,
+          occurrenceCount: a.occurrenceCount,
+          backendSeverity: a.severity,
+          onAck: () => void acknowledgeAlert(a.id),
+          onResolve: () => void resolveAlert(a.id),
+        }
+        return {
+          id: a.id,
+          severity: a.severity === 'critical' ? 'critical' : 'warning',
+          title: a.title,
+          detail: a.message,
+          entityId: a.entityId ?? undefined,
+          entityKind: inferEntityKind(a.entityId),
+        }
+      })
+    return { alerts: mapped, alertActionMeta: meta }
+  }, [isConnected, alertsData, snapshot, acknowledgeAlert, resolveAlert])
+
   const insights = deriveInsights(snapshot, accrual)
 
   const hotSheds = warehouses.filter(
@@ -150,12 +254,28 @@ export default function CommandCenterPage() {
 
   // Chart inputs are recomputed only when their underlying data can change,
   // so Recharts does not re-render at simulation tick rate.
-  const craneSignature = cranes.map((crane) => `${crane.id}:${crane.status}`).join('|')
-  const craneData = useMemo(
-    () => craneUtilisationByEquipment(snapshot, accrual),
+  const craneSignature = cranes.map((crane) => `${crane.id}:${crane.status}:${crane.utilization}`).join('|')
+  const craneData = useMemo(() => {
+    if (isConnected && analytics?.resourceUtilization.cranes.length) {
+      return analytics.resourceUtilization.cranes.map((row) => {
+        const id = String(row.craneId ?? '')
+        const berthId = String(row.berthId ?? '')
+        const status = String(row.status ?? '')
+        const value = Number(row.utilization ?? 0)
+        const tone: 'active' | 'warning' | 'critical' | 'inactive' =
+          status === 'Failed'
+            ? 'critical'
+            : status === 'Maintenance'
+              ? 'warning'
+              : value > 0
+                ? 'active'
+                : 'inactive'
+        return { id, label: `${id} · ${berthId}`, value, tone }
+      })
+    }
+    return craneUtilisationByEquipment(snapshot, accrual)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [accrual, craneSignature],
-  )
+  }, [isConnected, analytics, accrual, craneSignature])
 
   const berthSignature = berths.map((berth) => `${berth.id}:${berth.status}`).join('|')
   const berthData = useMemo(
@@ -221,7 +341,7 @@ export default function CommandCenterPage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="label-chip border-cyan/25 bg-cyan/[0.07] text-cyan/90">Command centre</span>
               <Badge tone="warning" pulse className="px-2 py-1 text-[9px]">
-                Simulated data — live updating demonstration
+                {isConnected ? 'Simulated data · backend synced' : 'Simulated data — live updating demonstration'}
               </Badge>
             </div>
             <h1 className="mt-2.5 text-[22px] font-semibold leading-tight tracking-[-0.02em] sm:text-[26px]">
@@ -239,7 +359,9 @@ export default function CommandCenterPage() {
               <SimulationClock compact />
               <span className="h-6 w-px bg-white/10" />
               <div className="leading-none">
-                <div className="font-mono text-[11px] text-ink">{samples.length}</div>
+                <div className="font-mono text-[11px] text-ink">
+                  {isConnected ? (analytics?.sampleCount ?? samples.length) : samples.length}
+                </div>
                 <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">Samples</div>
               </div>
               <span className="h-6 w-px bg-white/10" />
@@ -345,13 +467,29 @@ export default function CommandCenterPage() {
 
           <div className="xl:col-span-4">
             <div className="h-[320px] sm:h-[380px] xl:h-[420px]">
-              <AlertsPanel alerts={alerts} onInspect={inspect} />
+              <AlertsPanel
+                alerts={alerts}
+                onInspect={inspect}
+                actionMeta={alertActionMeta}
+                footerText={
+                  isConnected && alertsData
+                    ? `Backend alert log · ${alertsData.counts.unresolvedTotal} unresolved (${alertsData.counts.unacknowledgedTotal} unacknowledged) · Simulated`
+                    : undefined
+                }
+              />
             </div>
           </div>
         </div>
 
         {/* Analytics ------------------------------------------------- */}
         <SectionHeading label="Analytics" hint="Sampled once per simulated minute · six-hour window" />
+
+        {isConnected && analytics?.insufficientData ? (
+          <div className="mb-3 rounded-xl border border-amber/25 bg-amber/[0.06] px-3.5 py-2 text-[11px] text-amber/90">
+            <span className="font-semibold">Insufficient analytics history: </span>
+            {analytics.insufficientDataReason ?? 'Run or step the simulation to record at least 2 backend samples.'}
+          </div>
+        ) : null}
 
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-12">
           <ChartPanel
@@ -467,15 +605,56 @@ export default function CommandCenterPage() {
           </div>
         </div>
 
-        {/* Footer note ----------------------------------------------- */}
-        <div className="mt-4 flex flex-wrap items-start gap-2 rounded-xl border border-amber/20 bg-amber/[0.05] px-3.5 py-2.5">
+        {/* CSV Exports & Footer note --------------------------------- */}
+        {isConnected ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <Download className="h-3.5 w-3.5 text-cyan" />
+              <span className="text-[11px] font-medium text-ink">Operational CSV Exports</span>
+              <span className="text-[10px] text-muted">Backend SQLite &amp; SimPy logs (simulated)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {REPORT_DATASETS.map((ds) => (
+                <button
+                  key={ds.key}
+                  type="button"
+                  disabled={csvBusy !== null}
+                  onClick={() => {
+                    setCsvError(null)
+                    setCsvBusy(ds.key)
+                    void downloadCsvReport(ds.key)
+                      .catch((err: unknown) => {
+                        setCsvError(err instanceof Error ? err.message : 'Export failed')
+                      })
+                      .finally(() => setCsvBusy(null))
+                  }}
+                  className="rounded-md border border-white/12 bg-white/[0.04] px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.08em] text-ink/90 transition-colors hover:border-cyan/40 hover:text-cyan disabled:opacity-50"
+                >
+                  {csvBusy === ds.key ? 'Exporting…' : ds.label}
+                </button>
+              ))}
+            </div>
+            {csvError ? <p className="w-full text-[10px] text-critical">{csvError}</p> : null}
+          </div>
+        ) : null}
+
+        <div className="mt-3 flex flex-wrap items-start gap-2 rounded-xl border border-amber/20 bg-amber/[0.05] px-3.5 py-2.5">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber/80" strokeWidth={2} />
           <p className="flex-1 text-[10px] leading-relaxed text-muted">
             <span className="font-medium text-amber/90">Simulated demonstration. </span>
-            KPIs are computed from the local seeded scenario, not from a real port. {hotSheds.length} of{' '}
-            {warehouses.length} sheds above their congestion threshold; {alerts.length} open alerts. Allocation is
-            scenario-assigned until the explainable engine ships in Phase 5 — nothing on this page claims
-            mathematical optimality.
+            {isConnected ? (
+              <>
+                Connected to PortSync FastAPI / SimPy backend. Telemetry, alerts, turnaround trends, and CSV exports
+                are computed from seeded simulation state ({hotSheds.length} of {warehouses.length} sheds above
+                congestion threshold; {alerts.length} unresolved alerts) — no live AIS, GPS, RFID, or IoT feeds are
+                connected.
+              </>
+            ) : (
+              <>
+                KPIs are computed from the local seeded scenario, not from a real port. {hotSheds.length} of{' '}
+                {warehouses.length} sheds above their congestion threshold; {alerts.length} open alerts.
+              </>
+            )}
           </p>
         </div>
       </div>

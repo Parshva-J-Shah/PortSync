@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { Construction, RotateCcw, Truck, UserRound, Wrench } from 'lucide-react'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { Badge, Button, KeyValue, Meter, Panel, PanelHeader, StatusDot } from '@/components/ui/Primitives'
 import { CountTile, MiniLabel } from './Shared'
 import { formatNumber } from '@/utils/format'
@@ -23,6 +25,31 @@ export function Resources() {
   const setCraneMaintenance = usePortStore((s) => s.setCraneMaintenance)
   const setTruckMaintenance = usePortStore((s) => s.setTruckMaintenance)
   const assignDriver = usePortStore((s) => s.assignDriver)
+
+  const appMode = useBackendStore((s) => s.appMode)
+  const isConnected = appMode === 'connected'
+  const driversRoster = useBackendStore((s) => s.driversRoster)
+  const setCraneMaintBackend = useBackendStore((s) => s.setCraneMaintenance)
+  const setTruckMaintBackend = useBackendStore((s) => s.setTruckMaintenance)
+  const assignDriverBackend = useBackendStore((s) => s.assignDriverToTruck)
+  const releaseDriverBackend = useBackendStore((s) => s.releaseTruckDriver)
+  const acceptDriverJob = useBackendStore((s) => s.acceptDriverJob)
+  const arriveDriverJob = useBackendStore((s) => s.arriveDriverJob)
+
+  const [opError, setOpError] = useState<string | null>(null)
+  const [opBusy, setOpBusy] = useState(false)
+
+  const runOp = async (fn: () => Promise<void> | void) => {
+    setOpError(null)
+    setOpBusy(true)
+    try {
+      await fn()
+    } catch (err) {
+      setOpError(err instanceof Error ? err.message : 'Resource operation failed')
+    } finally {
+      setOpBusy(false)
+    }
+  }
 
   const gantries = gantryRoster(cranes, ships)
   const tractors = truckRoster(trucks, drivers)
@@ -111,12 +138,27 @@ export function Resources() {
                           size="xs"
                           variant="outline"
                           icon={RotateCcw}
-                          onClick={() => setCraneMaintenance(crane.id, false)}
+                          disabled={opBusy}
+                          onClick={() =>
+                            void runOp(() =>
+                              isConnected ? setCraneMaintBackend(crane.id, false) : setCraneMaintenance(crane.id, false),
+                            )
+                          }
                         >
                           Return to service
                         </Button>
                       ) : (
-                        <Button size="xs" variant="secondary" icon={Wrench} onClick={() => setCraneMaintenance(crane.id, true)}>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          icon={Wrench}
+                          disabled={opBusy}
+                          onClick={() =>
+                            void runOp(() =>
+                              isConnected ? setCraneMaintBackend(crane.id, true) : setCraneMaintenance(crane.id, true),
+                            )
+                          }
+                        >
                           Send to service
                         </Button>
                       )}
@@ -127,9 +169,15 @@ export function Resources() {
             </tbody>
           </table>
         </div>
+        {opError ? (
+          <div className="border-t border-critical/30 bg-critical/[0.08] px-3 py-2 text-[11px] text-critical">
+            {opError}
+          </div>
+        ) : null}
         <p className="border-t border-white/[0.05] px-3 py-1.5 text-[9px] leading-relaxed text-muted/55">
-          Moving a gantry into maintenance removes it from observed utilisation and from the working pool immediately;
-          the failed unit (C-08) stays locked until repair lands with disruption recovery in Phase 6.
+          {isConnected
+            ? 'Connected crane & workshop controls persist to the FastAPI SimPy engine. Failed units require recovery or engineering intervention.'
+            : 'Moving a gantry into maintenance removes it from observed utilisation and from the working pool immediately; use Disruption Recovery in the Intelligence workspace to repair C-08.'}
         </p>
       </Panel>
 
@@ -172,8 +220,15 @@ export function Resources() {
                       <td className="px-2 py-2">
                         <select
                           value={truck.driverId ?? ''}
-                          disabled={truck.maintenance}
-                          onChange={(event) => assignDriver(truck.id, event.target.value || null)}
+                          disabled={truck.maintenance || opBusy}
+                          onChange={(event) => {
+                            const nextDriver = event.target.value || null
+                            void runOp(() => {
+                              if (!isConnected) return assignDriver(truck.id, nextDriver)
+                              if (!nextDriver) return releaseDriverBackend(truck.id)
+                              return assignDriverBackend(nextDriver, truck.id)
+                            })
+                          }}
                           className={cn(
                             'h-7 w-full max-w-[150px] rounded-md border border-white/10 bg-[#0a1925] px-1.5 text-[10.5px] outline-none transition-colors focus:border-cyan/40',
                             truck.maintenance ? 'cursor-not-allowed text-muted/40' : 'text-ink',
@@ -212,7 +267,14 @@ export function Resources() {
                           size="xs"
                           variant={truck.maintenance ? 'outline' : 'secondary'}
                           icon={truck.maintenance ? RotateCcw : Wrench}
-                          onClick={() => setTruckMaintenance(truck.id, !truck.maintenance)}
+                          disabled={opBusy}
+                          onClick={() =>
+                            void runOp(() =>
+                              isConnected
+                                ? setTruckMaintBackend(truck.id, !truck.maintenance)
+                                : setTruckMaintenance(truck.id, !truck.maintenance),
+                            )
+                          }
                         >
                           {truck.maintenance ? 'Return' : 'Workshop'}
                         </Button>
@@ -235,6 +297,9 @@ export function Resources() {
             <ul className="space-y-1">
               {roster.map((entry) => {
                 const driver = entry.driver
+                const bInfo = isConnected
+                  ? driversRoster?.drivers.find((item) => item.driver.id === driver.id)
+                  : undefined
                 return (
                   <li key={driver.id} className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5">
                     <div className="flex items-start justify-between gap-2">
@@ -244,6 +309,11 @@ export function Resources() {
                           <span className="font-mono text-[8.5px] uppercase tracking-[0.1em] text-muted/55">
                             {driver.id}
                           </span>
+                          {bInfo ? (
+                            <span className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[8px] uppercase text-cyan/85">
+                              {bInfo.workflowState}
+                            </span>
+                          ) : null}
                         </div>
                         <p className="truncate text-[9.5px] text-muted/70">
                           {driver.shift} · {driver.hoursInShift} h in shift
@@ -257,6 +327,26 @@ export function Resources() {
                         {entry.truck ? entry.truck.id : '—'}
                       </span>
                     </div>
+                    {isConnected && entry.truck && driver.status === 'On Duty' ? (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          disabled={opBusy || bInfo?.workflowState === 'accepted' || bInfo?.workflowState === 'arrived'}
+                          onClick={() => void runOp(() => acceptDriverJob(driver.id))}
+                        >
+                          Accept job
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={opBusy || bInfo?.workflowState === 'arrived'}
+                          onClick={() => void runOp(() => arriveDriverJob(driver.id))}
+                        >
+                          Arrive
+                        </Button>
+                      </div>
+                    ) : null}
                   </li>
                 )
               })}

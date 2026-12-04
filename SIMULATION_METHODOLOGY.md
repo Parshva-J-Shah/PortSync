@@ -5,18 +5,15 @@ SimPy/FastAPI backend should replace it without touching the interface layer.
 
 ## 1. Scope
 
-PortSync currently runs a **deterministic, continuously-updating operational model** in the browser. It is a
-digital twin *prototype*: it represents resource state and movement faithfully enough to demonstrate coordination,
-inspection and (in later phases) recovery, but it is **not** a validated port simulation, a queueing study, or a
-capacity-planning tool.
+PortSync runs either **Connected Mode (`BACKEND CONNECTED`)**, where the authoritative FastAPI + SimPy discrete-event engine (`portsync-backend/`) owns the simulation clock, state transitions, SQLite persistence, allocation/recovery planners, Race View, analytics, alerts, and CSV exports, or **Local Demo Mode (`LOCAL DEMO`)**, preserving the deterministic in-browser Zustand model cleanly offline. Both modes drive a single simulation time base and represent **simulated operations only** — not live AIS, GPS, RFID, IoT, or terminal measurements.
 
-Explicitly **not** implemented at this phase:
+In Connected Mode, automatic self-healing recovery is **disabled by default** (`automaticModeEnabled: false`), requires explicit operator arming, protects manual assignments when requested, and rolls back atomically on validation conflicts. What-If evaluations run inside deep clones (`isolated: true`, `liveStateMutated: false`). Whenever fewer than two backend telemetry samples exist, `/api/v1/analytics` reports `insufficientData: true` rather than fabricating historical charts.
 
-- Berth allocation decisions (berth assignments are part of the seeded scenario).
-- Explainable weighted allocation and reallocation (Phase 5).
-- Disruption injection and recovery (Phase 6).
-- Stochastic arrivals, weather, tide or pilotage constraints.
-- Any optimisation claim. Nothing in this build asserts optimality or a measured real-world improvement.
+Explicitly **not** claimed in this build:
+
+- Live external port sensor, AIS, GPS, RFID, IoT, or TOS feeds.
+- Stochastic weather/tide modelling or global MILP mathematical optimality proofs (allocation & recovery use constraint-checked weighted heuristics on a 0–100 scale).
+- Measured real-world port throughput improvements (all comparative Race View & 20-seed mean/min/max statistics compare policies strictly inside the same deterministic simulation).
 
 ## 2. Time base
 
@@ -135,18 +132,11 @@ stepSimulation(delta):
 transition occurs (cap: 90 events), and pushes the snapshot used by React panels. Mesh animation reads
 `simClock.t` directly inside `useFrame`, so it costs no React renders.
 
-## 8. Path to a SimPy backend
+## 8. Connected SimPy backend architecture
 
-The browser model is intentionally replaceable:
-
-1. `SimulationState` in `types/index.ts` is the wire format (see `API_CONTRACT.md`).
-2. A SimPy process model would own the clock, berth queues, crane cycles and vehicle dispatch; FastAPI would expose
-   state snapshots and control endpoints.
-3. The frontend store keeps the same shape; `advance()` would be fed by polling or SSE instead of the local
-   integrator, and `model.ts` pose functions can be replaced by backend-provided positions (or kept for smooth
-   interpolation between snapshots).
-4. Allocation (Phase 5) belongs in a separate engine module with the same factor/score contract already declared in
-   `types/index.ts`.
+1. `portsync-backend/` runs the authoritative FastAPI + SimPy engine (`PortSimulationEngine`), SQLite WAL persistence, `AllocationService`, `RecoveryService`, `RaceComparisonService`, `AlertService`, `AnalyticsService`, `ReportExportService`, and WebSocket streamer (`/api/v1/ws/simulation?incremental=true&events=true`).
+2. `src/api/contracts.ts`, `src/api/wsClient.ts`, and `src/store/useBackendStore.ts` mirror every backend schema and project updates cleanly into `usePortStore` without overwriting local Demo snapshots (`captureDemoBackup()`).
+3. In Connected Mode, `src/simulation/loop.ts` derives `simClock.t` solely from bounded interpolation anchored to authoritative backend `simTime` and freezes motion when `mode !== 'running'` or `CONNECTION LOST`.
 
 ## 9. KPI and analytics derivation (Phase 3)
 
@@ -303,6 +293,4 @@ starts with `R`.
 
 ## 11. Honesty statement
 
-All figures displayed are synthetic. The build makes no claim of mathematical optimality, no claim about real port
-throughput, and no comparison with published systems. Any performance comparison in the Race View (Phase 7) will be
-produced only by running two policies inside this same seeded simulation, and will be labelled as such.
+All figures displayed — both in Connected Mode (FastAPI/SimPy) and Local Demo Mode — are simulated. The build makes no claim of global mathematical optimality, no claim about real-world port throughput, and no claim of live external port integrations. All Race View and 20-seed multi-seed evaluations compare policies inside the same seeded simulation and explicitly report horizon length, seed count, method assumptions, and warm-up `insufficientData` states.

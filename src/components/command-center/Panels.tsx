@@ -27,12 +27,25 @@ import { cn } from '@/utils/math'
 /* Critical alerts                                                    */
 /* ------------------------------------------------------------------ */
 
+export interface AlertActionMeta {
+  acknowledged: boolean
+  resolved: boolean
+  occurrenceCount?: number
+  backendSeverity?: 'critical' | 'warning' | 'info' | 'recovery'
+  onAck?: () => void
+  onResolve?: () => void
+}
+
 export function AlertsPanel({
   alerts,
   onInspect,
+  actionMeta,
+  footerText,
 }: {
   alerts: OperationalAlert[]
   onInspect: (selection: Selection) => void
+  actionMeta?: Record<string, AlertActionMeta>
+  footerText?: string
 }) {
   const critical = alerts.filter((a) => a.severity === 'critical').length
 
@@ -40,7 +53,7 @@ export function AlertsPanel({
     <Panel className="flex h-full min-h-0 flex-col overflow-hidden">
       <PanelHeader
         title="Critical alerts"
-        eyebrow="Derived from live resource state"
+        eyebrow={actionMeta ? 'Backend operational alert stream' : 'Derived from live resource state'}
         icon={AlertTriangle}
         right={
           <div className="flex items-center gap-1.5">
@@ -58,19 +71,27 @@ export function AlertsPanel({
           <ul className="space-y-1">
             {alerts.slice(0, 7).map((alert) => {
               const clickable = Boolean(alert.entityKind && alert.entityId)
+              const meta = actionMeta?.[alert.id]
               return (
                 <li key={alert.id}>
-                  <button
-                    disabled={!clickable}
+                  <div
+                    role={clickable ? 'button' : undefined}
+                    tabIndex={clickable ? 0 : undefined}
                     onClick={() =>
                       clickable && onInspect({ kind: alert.entityKind!, id: alert.entityId! })
                     }
+                    onKeyDown={(e) => {
+                      if (clickable && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault()
+                        onInspect({ kind: alert.entityKind!, id: alert.entityId! })
+                      }
+                    }}
                     className={cn(
                       'relative w-full overflow-hidden rounded-lg border py-2 pl-3 pr-2.5 text-left transition-colors',
                       alert.severity === 'critical'
                         ? 'border-critical/20 bg-critical/[0.055]'
                         : 'border-amber/15 bg-amber/[0.04]',
-                      clickable && 'hover:border-white/20 hover:bg-white/[0.05]',
+                      clickable && 'cursor-pointer hover:border-white/20 hover:bg-white/[0.05]',
                     )}
                   >
                     <span
@@ -90,14 +111,54 @@ export function AlertsPanel({
                         />
                         <span className="truncate text-[11.5px] font-medium text-ink">{alert.title}</span>
                       </span>
-                      {clickable ? (
-                        <ArrowUpRight className="h-3 w-3 shrink-0 text-muted/60" strokeWidth={2} />
-                      ) : null}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {meta?.occurrenceCount && meta.occurrenceCount > 1 ? (
+                          <span className="rounded bg-white/[0.06] px-1 py-0.5 font-mono text-[8.5px] text-muted">
+                            ×{meta.occurrenceCount}
+                          </span>
+                        ) : null}
+                        {clickable ? (
+                          <ArrowUpRight className="h-3 w-3 shrink-0 text-muted/60" strokeWidth={2} />
+                        ) : null}
+                      </div>
                     </div>
                     <p className="mt-1 line-clamp-2 pl-3 text-[10.5px] leading-snug text-muted/85">
                       {alert.detail}
                     </p>
-                  </button>
+                    {meta ? (
+                      <div
+                        className="mt-1.5 flex items-center gap-1.5 pl-3"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {meta.acknowledged ? (
+                          <span className="rounded border border-cyan/25 bg-cyan/[0.07] px-1.5 py-0.5 font-mono text-[8.5px] uppercase text-cyan/90">
+                            Ack
+                          </span>
+                        ) : meta.onAck ? (
+                          <button
+                            type="button"
+                            onClick={meta.onAck}
+                            className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] uppercase text-ink/85 hover:border-cyan/40 hover:text-cyan"
+                          >
+                            Acknowledge
+                          </button>
+                        ) : null}
+                        {meta.resolved ? (
+                          <span className="rounded border border-positive/25 bg-positive/[0.08] px-1.5 py-0.5 font-mono text-[8.5px] uppercase text-positive">
+                            Resolved
+                          </span>
+                        ) : meta.onResolve ? (
+                          <button
+                            type="button"
+                            onClick={meta.onResolve}
+                            className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[8.5px] uppercase text-ink/85 hover:border-positive/40 hover:text-positive"
+                          >
+                            Resolve
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </li>
               )
             })}
@@ -105,7 +166,7 @@ export function AlertsPanel({
         )}
       </div>
       <p className="border-t border-white/[0.05] px-3 py-1.5 text-[9px] leading-relaxed text-muted/55">
-        Acknowledge, resolve and escalate arrive with the Alert Centre (Phase 10).
+        {footerText ?? 'Acknowledge, resolve and escalate arrive with the Alert Centre (Phase 10).'}
       </p>
     </Panel>
   )

@@ -2,12 +2,9 @@
 
 **See every move. Predict every delay. Control every decision.**
 
-PortSync is an intelligent digital twin and resource-optimisation platform for a GOES port. This repository is the
-frontend prototype built for **NavUtkarsh × Leo Hackathon 2026, Problem Statement 2**.
+PortSync is an intelligent digital twin and resource-optimisation platform for a GOES port, combining a React 18 / Three.js frontend with a FastAPI / SimPy / SQLite backend in `portsync-backend/`. Built for **NavUtkarsh × Leo Hackathon 2026, Problem Statement 2**.
 
-> **Simulation disclaimer.** Demonstration uses simulated port operations and synthetic resource data. Real-time
-> external port integrations are not currently connected. No number shown in this application is a measured
-> real-world port improvement.
+> **Simulation disclaimer.** All port entities, allocations, disruption impacts, recovery actions, race comparisons, alerts, analytics, and CSV reports are **SIMULATED**. No live AIS, GPS, RFID, IoT, or real terminal operating system feeds are connected, and no heuristic score claims mathematical global optimality.
 
 ---
 
@@ -71,47 +68,82 @@ frontend prototype built for **NavUtkarsh × Leo Hackathon 2026, Problem Stateme
 - Every dock and roster action re-derives dependent state immediately, works while the clock is paused, and writes to
   the shared event log.
 
-**Not yet built (scheduled, not stubbed):** Explainable Allocation, Tune the Brain, What-If Lab, Race View, Alert
-Centre, Judge Mode. See `PROGRESS.md`.
+**Phase 5 — Explainable allocation & intelligence (complete)**
 
-> Cumulative KPIs (crane utilisation, throughput) start at zero in each session and grow with observation. History is
-> sampled once per simulated minute, so a freshly opened page shows an empty chart rather than an invented trend.
+- Heuristic constraint-aware scoring across berths, quay cranes, terminal tractors, drivers, warehouses, and rail/road dispatch slots.
+- Interactive candidate comparison, weight tuning preview/persistence, atomic `stateVersion`-checked commits (`409` stale rejection), and SQLite audit history.
+
+**Phase 6 — Self-healing recovery, What-If & Race View (complete)**
+
+- Disruption detection & 10-scenario simulation injector (`crane_failure`, `tractor_breakdown`, `driver_unavailable`, `berth_unavailable`, `vessel_arrival_delay`, `warehouse_congestion`, `container_processing_delay`, `rail_departure_delay`, `road_dispatch_congestion`, `resource_maintenance_conflict`).
+- Dependency graph & delay-ripple propagation trace, advisory vs disabled-by-default automatic execution with manual-override protection & rollback checks.
+- Cloned isolated What-If simulation (`liveStateMutated: false`) and 4-track + 20-seed statistical Race View comparison.
+
+**Full-stack Connected Backend & Local Demo modes (complete)**
+
+- **Connected Mode (`BACKEND CONNECTED`):** FastAPI + SimPy owns the simulation clock (`WS /api/v1/ws/simulation?incremental=true&events=true`, `REST /api/v1/*`, `/twin/state` 3D pose sync, CSV report exports, alert acknowledge/resolve).
+- **Local Demo Mode (`LOCAL DEMO`):** Preserved standalone client-side Zustand deterministic simulation if the backend is offline or manually toggled.
+- **Explicit Disconnect State (`CONNECTION LOST`):** Alerts operator with reconnect retry & safe Demo Mode fallback rather than faking backend state.
+
+> Cumulative KPIs start at zero at `t = 0` and accrue from observation. When fewer than two backend telemetry samples exist, `/api/v1/analytics` reports `insufficientData: true` rather than fabricating curves.
 
 ---
 
-## Run it
+## Run full-stack (Windows PowerShell)
 
-```bash
-bun install
-bun run dev        # http://127.0.0.1:5173
+**1. Configure environment (optional; defaults to loopback):**
+
+- Root `.env.example` → `VITE_API_BASE_URL=http://127.0.0.1:8000`
+- Backend `portsync-backend/.env.example` → host `127.0.0.1`, port `8000`, CORS `["http://127.0.0.1:5173","http://localhost:5173"]`
+
+**2. Start the FastAPI + SimPy backend:**
+
+```powershell
+cd portsync-backend
+.\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Other scripts:
+**3. Start the React frontend (new terminal at repo root):**
 
 ```bash
-bun run typecheck  # tsc --noEmit
-bun run build      # typecheck + production build
-bun run preview    # serve the production build
+npm install
+npm run dev        # http://127.0.0.1:5173
 ```
 
-No API keys, paid services or external runtime requests are required. Fonts are vendored in `public/fonts`.
+Other verification scripts:
+
+```bash
+npm run typecheck  # tsc --noEmit
+npm run build      # typecheck + production build
+npm run preview    # serve the production build
+```
+
+Backend tests & lint (inside `portsync-backend/`):
+
+```powershell
+.\.venv\Scripts\python -m pytest -v
+.\.venv\Scripts\python -m ruff check .
+```
+
+If started without a running backend, the UI automatically runs in **Local Demo** mode (`LOCAL DEMO`) cleanly and lets you connect anytime via the header pill. Fonts are vendored in `public/fonts`.
 
 ---
 
 ## Project map
 
 ```
+portsync-backend/ FastAPI + SimPy + Pydantic v2 + SQLite backend & pytest suite
 src/
+  api/            Typed HTTP client (`contracts.ts`) and WebSocket manager (`wsClient.ts`)
   components/     UI primitives, brand, simulation controls, landing intro scene,
                   charts (Recharts kit), command-center KPI card and panels,
-                  operations workflow tabs (ships, resources, tracking, warehouse)
+                  operations workflow tabs, intelligence Connected/Local workspaces
   digital-twin/   3D scene, panels, minimap/2D map, camera rig, anchors
-  layouts/        AppShell (header, navigation, mobile menu)
-  pages/          LandingPage, CommandCenterPage, DigitalTwinPage
+  layouts/        AppShell (header, navigation, mode switcher pill, disconnect banner)
+  pages/          LandingPage, CommandCenterPage, OperationsPage, IntelligencePage, DigitalTwinPage
   simulation/     layout constants, seeded scenario, deterministic model, clock loop,
-                  KPI derivation, analytics accrual, workflow derivations and
-                  constraint checks (berth windows, journeys, shed flow, rosters)
-  store/          Zustand port store + derived state
+                  KPI derivation, analytics accrual, workflow derivations and checks
+  store/          `usePortStore` (entity/demo state) + `useBackendStore` (connected state)
   types/          Domain contracts (ship, berth, crane, vehicle, container, …)
   utils/          math, formatting
 ```
@@ -126,9 +158,10 @@ Full detail: `PROJECT_STRUCTURE.md`. Simulation semantics: `SIMULATION_METHODOLO
 | Page | What it shows |
 | --- | --- |
 | `/` | Landing: problem, capabilities with honest build status, workflow, live map snapshot, phase log. |
-| `/command-center` | KPI band, port preview, charts, alerts, vessels, assignments, dispatches, activity, resources. |
-| `/operations/*` | Ships & docks, resources, container tracking, warehouse & dispatch — with live operator actions. |
-| `/digital-twin` | The 3D twin: inspection, cameras, layers, minimap, 2D fallback. |
+| `/command-center` | KPI band, port preview, charts, backend/local alerts (with Ack/Resolve), CSV exports, activity, resource meters. |
+| `/operations/*` | Ships & docks, resources & driver job lifecycle, container tracking, warehouse & dispatch. |
+| `/intelligence/*` | Explainable allocation + weights + history, self-healing disruption recovery + delay ripple, What-If + Race View. |
+| `/digital-twin` | The 3D twin synchronized to backend poses / SimPy clock: inspection, cameras, layers, minimap, 2D fallback. |
 
 **In the twin**
 

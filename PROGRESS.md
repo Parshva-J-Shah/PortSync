@@ -1,23 +1,22 @@
 # PortSync — Progress Log
 
-**Current version:** v0.4.0 — Phases 1–3 complete and quality-reviewed; Phase 4 operational workflows delivered
-(2026-12-03). Phase 5 has **not** been started.
+**Current version:** v1.0.0 — Full-Stack Integrated (Frontend Phases 1–7 + FastAPI/SimPy Backend Stages 2–10 complete).
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 
 ---
 
 ## Status at a glance
 
-| Phase | Scope | State |
+| Phase / Stage | Scope | State |
 | --- | --- | --- |
 | 1 | Foundation: tooling, design system, routing, shell, store, seeded data | ✅ Complete |
 | 2 | 3D digital twin: scene, movement, cameras, inspection, layers | ✅ Complete |
 | 3 | Command Center: KPIs, charts, alerts, activity feed | ✅ Complete |
 | 4 | Ships & docks, resources, container tracking, warehouse & dispatch | ✅ Complete |
-| 5 | Explainable allocation, Tune the Brain | ⬜ Planned |
-| 6 | What-if lab, reallocation, delay ripple | ⬜ Planned |
-| 7 | Race view, analytics, judge mode, guided tour, optimisation | ⬜ Planned |
+| 5 | Explainable allocation, weights tuning, atomic commits & history | ✅ Complete |
+| 6 | Self-healing disruption detection, delay ripple, recovery & What-If lab | ✅ Complete |
+| 7 | Race view, 20-seed stats, alert ack/resolve, CSV exports, Full-Stack Stage 9–10 | ✅ Complete |
 
 ---
 
@@ -285,17 +284,16 @@ no mock tables, no placeholder copy.
 
 ---
 
-## Next phase (Phase 5 — Intelligence), not started
+## Stage 9–10 Full-Stack Integration & QA Summary (2026-12-04)
 
-Planned scope, in order:
-
-1. **Explainable allocation:** eligibility filters then a weighted score across availability, distance, health,
-   workload and priority, using the `AllocationRecommendation` contract already declared in `types/`.
-2. **Explain-why cards:** the factor breakdown, weights and points behind an accepted recommendation.
-3. **Tune the Brain:** operator-adjustable weights with recalculated recommendations.
-
-Carried forward from Phase 4: the manual berth, roster and dock actions are the entry points an allocation engine
-would eventually drive. They must keep working unchanged when the engine lands.
+- **Backend Defects Fixed During Verification:**
+  1. `portsync-backend/app/simulation/engine.py` (`hold_ship`): Removed 4-decimal rounding on `target.hold_at` so background ticker fractional times never round `hold_at` above `sim_time` and skip the `"Delayed"` status window.
+  2. `portsync-backend/app/intelligence/reports.py` (`export_csv`): Replaced direct `r.resolved_at` attribute access on `DisruptionRecord` with safe `getattr(r, "resolved_at", None)` after reproducing a live HTTP 500 on `/api/v1/reports/disruptions.csv` when logged disruptions existed.
+  3. Updated frontend operational entity prefixes (`SH-`, `C-`, `V-`, `WH-`, `TR-204`) across `CommandCenterPage`, `ConnectedRecoveryWorkspace`, and `ConnectedWhatIfWorkspace` to match exact backend scenario IDs.
+- **Verified Checks:** `npm run typecheck`, `npm run build` (`vite build`), `pytest -v` (`45` tests + added non-empty `disruptions.csv` / `recovery.csv` regression), `ruff check .`, live WebSocket/REST E2E suite, and headless Chrome CDP E2E walkthrough across all connected routes, commit/recovery/what-if/race triggers, mode switching (`BACKEND CONNECTED` ↔ `LOCAL DEMO`), and explicit `CONNECTION LOST` recovery.
+- **Carried Forward / Honest Limits:**
+  - Recharts 2.12.7 still emits a React `defaultProps` deprecation warning on `XAxis`/`YAxis` (library warning, documented above).
+  - All telemetry, forecasts, and optimizations remain `SIMULATED`; heuristic allocation/recovery scores do not assert global MILP optimality.
 
 ---
 

@@ -707,8 +707,8 @@ class PortSimulationEngine:
             raise ValueError(f"Vessel {ship_id} is already Completed and cannot be placed on hold.")
         if duration_min <= 0:
             raise ValueError("Hold duration must be positive.")
-        target.hold_at = round(self.sim_time, 4)
-        target.resume_at = round(self.sim_time + duration_min, 4)
+        target.hold_at = self.sim_time
+        target.resume_at = self.sim_time + duration_min
         target.delayed = True
         target.delay_min = round(max(target.delay_min, duration_min), 2)
         self.manual_assignments.add(("ship", ship_id))

@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowUpRight, Boxes, Container as ContainerIcon, Search, X } from 'lucide-react'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { Badge, Button, EmptyState, KeyValue, Panel, PanelHeader, StatusDot } from '@/components/ui/Primitives'
 import { SelectField, StageTrack } from './Shared'
 import { formatMinutes, formatNumber, formatSimClock } from '@/utils/format'
@@ -46,15 +47,48 @@ export function Tracking() {
   const warehouses = usePortStore((s) => s.warehouses)
   const focusObject = usePortStore((s) => s.focusObject)
 
+  const appMode = useBackendStore((s) => s.appMode)
+  const isConnected = appMode === 'connected'
+  const containerTracking = useBackendStore((s) => s.containerTracking)
+  const containerDetail = useBackendStore((s) => s.containerDetail)
+  const fetchContainers = useBackendStore((s) => s.fetchContainers)
+  const fetchContainerDetail = useBackendStore((s) => s.fetchContainerDetail)
+
   const [filters, setFilters] = useState<TrackingFilters>(EMPTY_FILTERS)
   const [pickedId, setPickedId] = useState<string | null>(null)
 
-  const filtered = filterContainers(containers, filters)
+  useEffect(() => {
+    if (!isConnected) return
+    const timer = window.setTimeout(() => {
+      void fetchContainers({
+        q: filters.query.trim() || undefined,
+        status: filters.status === 'all' ? undefined : filters.status,
+        priority: filters.priority === 'all' ? undefined : filters.priority,
+        warehouseId: filters.warehouseId === 'all' ? undefined : filters.warehouseId,
+        shipId: filters.shipId === 'all' ? undefined : filters.shipId,
+        limit: 150,
+      })
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [isConnected, filters, fetchContainers])
+
+  const filtered =
+    isConnected && containerTracking
+      ? containerTracking.items.map((item) => item.container)
+      : filterContainers(containers, filters)
   const selected = filtered.find((container) => container.id === pickedId) ?? filtered[0] ?? null
+
+  useEffect(() => {
+    if (!isConnected || !selected) return
+    void fetchContainerDetail(selected.id)
+  }, [isConnected, selected?.id, fetchContainerDetail])
+
   const ship = selected ? ships.find((s) => s.id === selected.shipId) ?? null : null
   const journey = selected
     ? containerJourney(selected, simTime, ship?.loadingStart)
     : null
+  const activeDetail =
+    isConnected && containerDetail?.container.id === selected?.id ? containerDetail : null
 
   const set = <K extends keyof TrackingFilters>(key: K, value: TrackingFilters[K]) =>
     setFilters((current) => ({ ...current, [key]: value }))
@@ -261,17 +295,64 @@ export function Tracking() {
 
               <div className="mt-2.5 divide-y divide-white/[0.045]">
                 <KeyValue label="State" value={selected.status} tone={journey.status === 'Delivered' ? 'positive' : 'active'} />
-                <KeyValue label="Vessel" value={ship?.name ?? selected.shipId} />
+                <KeyValue label="Vessel" value={activeDetail?.ship?.name ?? ship?.name ?? selected.shipId} />
                 <KeyValue label="Shed / zone" value={`${selected.warehouseId} · ${selected.yardBay}`} />
-                <KeyValue label="Queue before transfer" value={journey.queueMin === null ? 'Not queued yet' : formatMinutes(journey.queueMin)} />
-                <KeyValue label="Time in shed" value={journey.dwellMin === null ? '—' : formatMinutes(journey.dwellMin)} />
-                <KeyValue label="Outbound mode" value={journey.mode === 'rail' ? 'Rail' : 'Road'} />
+                <KeyValue
+                  label="Queue before transfer"
+                  value={
+                    activeDetail
+                      ? formatMinutes(activeDetail.queueWaitMin)
+                      : journey.queueMin === null
+                        ? 'Not queued yet'
+                        : formatMinutes(journey.queueMin)
+                  }
+                />
+                <KeyValue
+                  label="Time in shed"
+                  value={
+                    activeDetail
+                      ? formatMinutes(activeDetail.yardDwellMin)
+                      : journey.dwellMin === null
+                        ? '—'
+                        : formatMinutes(journey.dwellMin)
+                  }
+                />
+                <KeyValue
+                  label="Outbound mode"
+                  value={
+                    activeDetail
+                      ? `${activeDetail.dispatchMode}${activeDetail.railCarId ? ` · ${activeDetail.railCarId}` : ''}`
+                      : journey.mode === 'rail'
+                        ? 'Rail'
+                        : 'Road'
+                  }
+                />
                 <KeyValue
                   label="Scenario flag"
                   value={selected.delayed ? 'Flagged delayed' : 'On plan'}
                   tone={selected.delayed ? 'warning' : 'positive'}
                 />
               </div>
+
+              {activeDetail?.lifecycle?.length ? (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {activeDetail.lifecycle.map((lc) => (
+                    <span
+                      key={lc.stage}
+                      className={cn(
+                        'rounded border px-1.5 py-0.5 font-mono text-[8.5px] uppercase',
+                        lc.active
+                          ? 'border-cyan/40 bg-cyan/[0.1] text-cyan'
+                          : lc.reached
+                            ? 'border-positive/25 bg-positive/[0.08] text-positive'
+                            : 'border-white/10 bg-white/[0.02] text-muted/60',
+                      )}
+                    >
+                      {lc.stage} {lc.clock ? `· ${lc.clock}` : ''}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
 
               <div className="mt-3">
                 <div className="hud-label mb-1.5">Milestones</div>

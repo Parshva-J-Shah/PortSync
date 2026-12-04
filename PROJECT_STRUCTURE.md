@@ -3,17 +3,23 @@
 ```
 PortSync/
 ├─ index.html                 Vite entry document
+├─ .env.example               Frontend Vite backend URL default (`VITE_API_BASE_URL`)
 ├─ package.json               Dependencies and scripts (dev / typecheck / build)
 ├─ vite.config.ts             React plugin, `@` alias → /src, loopback dev host
 ├─ tailwind.config.js         Design tokens: navy/graphite/cyan/amber/critical/positive
 ├─ postcss.config.js
 ├─ tsconfig.json              Strict TS, no unused locals, bundler resolution
 ├─ public/fonts/              Vendored Inter + JetBrains Mono (variable, latin)
+├─ portsync-backend/          Authoritative FastAPI + SimPy + SQLite backend (`/api/v1`)
 │
 └─ src/
    ├─ main.tsx                React root
-   ├─ App.tsx                 Router + lazy page loading + boot screen
+   ├─ App.tsx                 Router + lazy page loading + backend auto-connect probe
    ├─ index.css               Design system: panels, HUD labels, scrollbars, fonts
+   │
+   ├─ api/
+   │  ├─ contracts.ts         Typed REST `/api/v1/*` client mirroring backend Pydantic models
+   │  └─ wsClient.ts          Singleton WebSocket manager (`snapshot`, `state_delta`, `sync`)
    │
    ├─ types/
    │  └─ index.ts             Domain contracts shared with a future backend:
@@ -43,26 +49,31 @@ PortSync/
    │  └─ loop.ts              simClock + stepSimulation + resetSimulation (+ recordTick)
    │
    ├─ store/
-   │  └─ usePortStore.ts      Zustand store: entities, layers, selection, follow,
-   │                          camera requests, events, play/pause/speed/env/quality
+   │  ├─ usePortStore.ts      Zustand entity & UI store (`LOCAL DEMO` engine + synced snapshot)
+   │  ├─ useBackendStore.ts   Authoritative `BACKEND CONNECTED` / `CONNECTION LOST` state & REST/WS bridge
+   │  └─ useIntelligenceStore.ts  Local Phase 5/6 decisions & disruption recovery store (Demo Mode)
    │
    ├─ components/
    │  ├─ Brand.tsx            SVG mark + wordmark
-   │  ├─ SimControls.tsx      Play/pause, speed, reset (confirmed), env toggle, clock
+   │  ├─ SimControls.tsx      Play/pause, speed, reset (routes to backend REST when connected)
    │  ├─ ui/Primitives.tsx    Button, IconButton, Panel, Badge, Tone tokens, Toggle,
    │  │                       Segmented, Meter, KeyValue, Popover, Tip, EmptyState
    │  ├─ charts/ChartKit.tsx  Memoised Recharts wrappers (trend line/area, category bars,
    │  │                       horizontal bars), Sparkline, chart panel frame, tooltip
    │  ├─ command-center/
    │  │  ├─ KpiCard.tsx       KPI card: value, unit, sparkline, delta, definition tooltip
-   │  │  └─ Panels.tsx        Alerts, active vessels, assignments, dispatches, resource
-   │  │                       meters, activity timeline
+   │  │  └─ Panels.tsx        Alerts (with backend Ack/Resolve), vessels, assignments, dispatches
    │  ├─ operations/
    │  │  ├─ Shared.tsx         Milestone rail, count tile, filter select, mini label
    │  │  ├─ ShipsDocks.tsx     Berth plan, arrival queue, vessel schedule, dock actions
-   │  │  ├─ Resources.tsx      Gantry / tractor / driver rosters with live reassignment
-   │  │  ├─ Tracking.tsx       Tracked manifest search, filters and lifecycle detail
+   │  │  ├─ Resources.tsx      Gantry / tractor / driver rosters & accept/arrive job actions
+   │  │  ├─ Tracking.tsx       Tracked manifest search, backend detail lookup, lifecycle rail
    │  │  └─ WarehouseDispatch.tsx  Shed capacity, staging, inbound and outbound windows
+   │  ├─ intelligence/
+   │  │  ├─ AllocationWorkspace.tsx / ConnectedAllocationWorkspace.tsx
+   │  │  ├─ RecoveryWorkspace.tsx / ConnectedRecoveryWorkspace.tsx
+   │  │  ├─ WhatIfWorkspace.tsx / ConnectedWhatIfWorkspace.tsx
+   │  │  └─ Shared.tsx
    │  └─ landing/IntroScene.tsx  Cinematic three.js intro: holographic globe,
    │                             route arcs, breakwater skyline, camera dolly
    │
@@ -97,16 +108,13 @@ PortSync/
    │     └─ TwinBottomBar.tsx Legend, camera presets, follow chip, event log
    │
    ├─ layouts/
-   │  └─ AppShell.tsx         Header, nav, simulation controls, event bell, profile,
-   │                          build-status popover, mobile menu
+   │  └─ AppShell.tsx         Header, nav, mode switcher pill (`BACKEND CONNECTED` / `LOCAL DEMO` / `CONNECTION LOST`), simulation controls, event bell, profile
    │
    ├─ pages/
-   │  ├─ LandingPage.tsx      Cinematic hero, problem, capabilities, workflow,
-   │  │                       live map preview, contribution, build status, footer
-   │  ├─ CommandCenterPage.tsx  KPI band, 3D preview, six charts, alerts, vessels,
-   │  │                        assignments, dispatches, activity, resource meters
-   │  ├─ OperationsPage.tsx   Tabbed workflow workspace (ships / resources /
-   │  │                        tracking / warehouse) with live operator actions
+   │  ├─ LandingPage.tsx      Cinematic hero, problem, capabilities, workflow, live map snapshot, status, footer
+   │  ├─ CommandCenterPage.tsx  KPI band, 3D preview, six charts, alerts, CSV exports, activity, resource meters
+   │  ├─ OperationsPage.tsx   Tabbed workflow workspace (ships / resources / tracking / warehouse)
+   │  ├─ IntelligencePage.tsx Tabbed intelligence workspace (allocation / recovery / what-if & race)
    │  └─ DigitalTwinPage.tsx  Full-screen twin with HUD, panels, keyboard shortcuts
    │
    └─ utils/
@@ -154,5 +162,4 @@ also starts from zero.
   workspace tabs use `/operations/:tab` and read the parameter in `OperationsPage`.
 - **New operator action:** add the derivation/rule to `simulation/workflows.ts`, expose a store action that mutates
   the base entity and calls `applyPatch` (which re-derives every dependency on the spot), then surface it in the tab.
-- **Backend:** replace `simulation/` with an adapter that polls or streams the FastAPI service and writes the same
-  store shape. The UI does not import scenario data directly except for static geometry constants.
+- **Backend Modes:** In `BACKEND CONNECTED` mode, `useBackendStore` consumes `WS /api/v1/ws/simulation` and `/api/v1/*` and projects authoritative SimPy state into `usePortStore`; switching to `LOCAL DEMO` restores the local snapshot cleanly.

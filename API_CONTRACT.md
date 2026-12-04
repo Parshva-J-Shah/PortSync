@@ -199,10 +199,10 @@ Query parameters: `?incremental=true&events=true` (optional; defaults to full `"
   - `{"type": "sync", "lastVersion": int}` → sends `state_delta` if `stateVersion` matches, otherwise sends full `snapshot`
   - `{"type": "control", "action": "...", "speed": 1|2|4, "stepMinutes": 1}`
 - **Server → Client:**
-  - `{"type": "snapshot", "data": SimulationState}`
-  - `{"type": "state_delta", "data": { simTime, mode, speed, stateVersion, kpis, poses, events, drivers }}` (when `incremental=true` and `stateVersion` matches)
+  - `{"type": "snapshot", "source": "SIMULATED", "data": SimulationState}`
+  - `{"type": "state_delta", "source": "SIMULATED", "simTime": float, "mode": SimMode, "speed": float, "stateVersion": int, "poses": TwinPoseBundle | null}` (sent at top level when `incremental=true` and `stateVersion` matches)
   - `{"type": "heartbeat", "simTime", "mode", "stateVersion", "source": "SIMULATED"}`
-  - Typed domain events (when `events=true`): `allocation_event`, `disruption_event`, `recovery_event`, `control_event`
+  - Typed domain events (when `events=true`): `allocation_event`, `disruption_event`, `recovery_event`, `control_event` (prompting frontend telemetry refresh via `GET /api/v1/analytics` and `GET /api/v1/alerts`)
 
 ### `WS /api/v1/ws/race`
 Accepts initial JSON `{ "horizonMinutes": 60, "stepMinutes": 2, "fcfsReactionDelayMin": 12, "seed": 20260214 }` and streams synchronized `race_frame` keyframes followed by `race_complete`.

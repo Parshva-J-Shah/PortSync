@@ -8,6 +8,7 @@ import { LayersPanel } from '@/digital-twin/panels/LayersPanel'
 import { ObjectDrawer } from '@/digital-twin/panels/ObjectDrawer'
 import { TwinBottomBar } from '@/digital-twin/panels/TwinBottomBar'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { cn } from '@/utils/math'
 
 export default function DigitalTwinPage() {
@@ -21,6 +22,13 @@ export default function DigitalTwinPage() {
   const selected = usePortStore((s) => s.selected)
   const select = usePortStore((s) => s.select)
   const toggleRun = usePortStore((s) => s.toggleRun)
+  const appMode = useBackendStore((s) => s.appMode)
+
+  useEffect(() => {
+    if (appMode === 'connected') {
+      void useBackendStore.getState().refreshTwinState()
+    }
+  }, [appMode])
 
   const toggleFullscreen = useCallback(() => {
     const node = containerRef.current
@@ -49,7 +57,13 @@ export default function DigitalTwinPage() {
       }
       if (event.code === 'Space') {
         event.preventDefault()
-        toggleRun()
+        const backend = useBackendStore.getState()
+        if (backend.appMode === 'connected') {
+          const running = usePortStore.getState().mode === 'running'
+          void backend.sendControl(running ? 'pause' : 'resume')
+        } else if (backend.appMode === 'demo') {
+          toggleRun()
+        }
       }
     }
     window.addEventListener('keydown', onKey)

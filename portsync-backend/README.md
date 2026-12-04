@@ -105,6 +105,6 @@ See [../API_CONTRACT.md](../API_CONTRACT.md) for payload contracts, error format
 
 ## Known Boundaries & Limitations
 
-- **Frontend Separation:** This repository's React/Zustand frontend (`../src/`) has not yet been switched from its local simulation adapter to HTTP/WebSocket API calls (scheduled for frontend integration after backend sign-off).
-- **Heuristic Optimization:** Berth, crane, fleet, warehouse, and recovery planners use deterministic weighted feasibility heuristics (`0–100` score), not an exact MILP/CP global optimality proof (`OR-Tools` comparison was not installed/enabled in this phase).
+- **Full-Stack Integration (Stages 9–10):** Connected to the React frontend via `src/api/contracts.ts`, `src/api/wsClient.ts`, and `src/store/useBackendStore.ts` (`BACKEND CONNECTED` / `LOCAL DEMO` / `CONNECTION LOST` mode switching with clean Demo isolation).
+- **Heuristic Optimization:** Berth, crane, fleet, warehouse, and recovery planners use deterministic weighted feasibility heuristics (`0–100` score), not an exact MILP/CP global optimality proof.
 - **Analytics Warm-up:** Until at least 2 simulation telemetry samples accumulate (`>= 2` simulated minutes), `GET /api/v1/analytics` explicitly reports `insufficientData: true` rather than fabricating historical charts.

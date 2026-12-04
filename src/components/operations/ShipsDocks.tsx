@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Anchor, ArrowLeftRight, CircleSlash, Ship as ShipIcon, Waves } from 'lucide-react'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import {
   Badge,
   Button,
@@ -119,7 +120,27 @@ export function ShipsDocks() {
   const endCargo = usePortStore((s) => s.endCargo)
   const castOff = usePortStore((s) => s.castOff)
 
+  const appMode = useBackendStore((s) => s.appMode)
+  const isConnected = appMode === 'connected'
+  const assignShipBerthBackend = useBackendStore((s) => s.assignShipBerth)
+  const holdShipBackend = useBackendStore((s) => s.holdShip)
+  const releaseShipBackend = useBackendStore((s) => s.releaseShip)
+
   const [pickedId, setPickedId] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
+  const [opBusy, setOpBusy] = useState(false)
+
+  const runShipOp = async (fn: () => Promise<void> | void) => {
+    setOpError(null)
+    setOpBusy(true)
+    try {
+      await fn()
+    } catch (err) {
+      setOpError(err instanceof Error ? err.message : 'Vessel operation failed')
+    } finally {
+      setOpBusy(false)
+    }
+  }
 
   const queue = arrivalQueue(ships, berths, simTime)
   const alongside = ships.filter(
@@ -137,6 +158,11 @@ export function ShipsDocks() {
 
   return (
     <div className="space-y-3">
+      {opError ? (
+        <div className="rounded-lg border border-critical/30 bg-critical/[0.08] px-3 py-2 text-[11px] text-critical">
+          {opError}
+        </div>
+      ) : null}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <CountTile label="Alongside" value={alongside.length} unit="vessels" tone="active" />
         <CountTile label="Holding at anchorage" value={anchored} unit="vessels" tone={anchored ? 'warning' : 'positive'} />
@@ -293,21 +319,40 @@ export function ShipsDocks() {
                 <MiniLabel>Manual dock actions</MiniLabel>
                 <div className="flex flex-wrap gap-1.5">
                   {selected.status === 'Approaching' ? (
-                    <Button size="xs" variant="secondary" onClick={() => holdShip(selected.id, 45)}>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={opBusy}
+                      onClick={() =>
+                        void runShipOp(() =>
+                          isConnected ? holdShipBackend(selected.id, 45) : holdShip(selected.id, 45),
+                        )
+                      }
+                    >
                       Hold 45 min
                     </Button>
                   ) : null}
                   {selected.status === 'Delayed' ? (
-                    <Button size="xs" variant="outline" icon={CircleSlash} onClick={() => releaseShip(selected.id)}>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      icon={CircleSlash}
+                      disabled={opBusy}
+                      onClick={() =>
+                        void runShipOp(() =>
+                          isConnected ? releaseShipBackend(selected.id) : releaseShip(selected.id),
+                        )
+                      }
+                    >
                       Release hold
                     </Button>
                   ) : null}
-                  {canEndCargo(selected) ? (
+                  {!isConnected && canEndCargo(selected) ? (
                     <Button size="xs" variant="secondary" onClick={() => endCargo(selected.id)}>
                       {selected.status === 'Loading' ? 'Close out & cast off' : 'Abort call & cast off'}
                     </Button>
                   ) : null}
-                  {selected.status === 'Completed' && simTime < journey.departureAt ? (
+                  {!isConnected && selected.status === 'Completed' && simTime < journey.departureAt ? (
                     <Button size="xs" variant="outline" onClick={() => castOff(selected.id)}>
                       Cast off now
                     </Button>
@@ -340,8 +385,14 @@ export function ShipsDocks() {
                           <Button
                             size="xs"
                             variant={option.eligible ? 'outline' : 'secondary'}
-                            disabled={!option.eligible}
-                            onClick={() => reassignBerth(selected.id, option.berth.id)}
+                            disabled={!option.eligible || opBusy}
+                            onClick={() =>
+                              void runShipOp(() =>
+                                isConnected
+                                  ? assignShipBerthBackend(selected.id, option.berth.id)
+                                  : reassignBerth(selected.id, option.berth.id),
+                              )
+                            }
                           >
                             Move
                           </Button>
@@ -357,8 +408,9 @@ export function ShipsDocks() {
                 ) : null}
 
                 <p className="mt-2.5 text-[9px] leading-relaxed text-muted/55">
-                  Manual operator override. Re-berthing is validated against quay length, draft and the existing window
-                  plan — it is not the weighted allocation engine, which ships in Phase 5.
+                  {isConnected
+                    ? 'Connected manual dock override. Validated by the FastAPI backend against berth geometry and occupancy.'
+                    : 'Manual operator override. Re-berthing is validated against quay length, draft and the existing window plan — use the Allocation tab for weighted scoring.'}
                 </p>
               </div>
             </div>
@@ -397,14 +449,16 @@ export function ShipsDocks() {
                           </p>
                         </button>
                         <div className="flex shrink-0 gap-1">
-                          {canEndCargo(ship) ? (
+                          {!isConnected && canEndCargo(ship) ? (
                             <Button size="xs" variant="secondary" onClick={() => endCargo(ship.id)}>
                               Close & cast off
                             </Button>
-                          ) : (
+                          ) : !isConnected ? (
                             <Button size="xs" variant="outline" onClick={() => castOff(ship.id)}>
                               Cast off
                             </Button>
+                          ) : (
+                            <span className="font-mono text-[9px] uppercase text-cyan/75">Backend managed</span>
                           )}
                         </div>
                       </div>

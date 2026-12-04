@@ -8,6 +8,7 @@
  */
 
 import { usePortStore } from '@/store/usePortStore'
+import { getConnectedVisualSimTime, useBackendStore } from '@/store/useBackendStore'
 import { recordTick, resetAnalytics } from '@/simulation/analytics'
 
 export const simClock = { t: 0 }
@@ -15,6 +16,14 @@ export const simClock = { t: 0 }
 let accumulator = 0
 
 export function stepSimulation(delta: number) {
+  const appMode = useBackendStore.getState().appMode
+  if (appMode !== 'demo') {
+    // Connected Mode (or Connection Lost): backend SimPy owns the authoritative clock.
+    // Never advance local Zustand operational state independently.
+    simClock.t = getConnectedVisualSimTime()
+    return
+  }
+
   const state = usePortStore.getState()
   if (state.mode !== 'running') return
 
@@ -32,6 +41,13 @@ export function stepSimulation(delta: number) {
 }
 
 export function resetSimulation() {
+  const backend = useBackendStore.getState()
+  if (backend.appMode === 'connected') {
+    simClock.t = 0
+    accumulator = 0
+    void backend.resetBackend()
+    return
+  }
   simClock.t = 0
   accumulator = 0
   resetAnalytics()

@@ -57,22 +57,22 @@ const CAPABILITIES = [
     icon: Network,
     title: 'Explainable allocation',
     body: 'Eligibility filters, then a weighted score across availability, distance, health, workload and priority — with the factor breakdown shown.',
-    live: false,
-    phase: 'Phase 5',
+    live: true,
+    phase: 'In build',
   },
   {
     icon: ShieldCheck,
     title: 'Disruption recovery',
-    body: 'Trigger a gantry failure or late arrival, watch the dependency ripple, then see the replanned assignment and the recovered completion estimate.',
-    live: false,
-    phase: 'Phase 6',
+    body: 'Trigger a gantry failure or late arrival, watch the dependency ripple, then inspect advisory or automatic recovery with manual override protection.',
+    live: true,
+    phase: 'In build',
   },
   {
     icon: Route,
     title: 'Race view',
-    body: 'Run first-come-first-served and PortSync policies against the same seed, same arrivals, same disruptions, and compare measured outcomes.',
-    live: false,
-    phase: 'Phase 7',
+    body: 'Run first-come-first-served and PortSync policies against the same seed, same arrivals, same disruptions, and compare modelled outcomes.',
+    live: true,
+    phase: 'In build',
   },
 ]
 
@@ -92,9 +92,9 @@ const PHASES = [
   { phase: 'Phase 2', title: '3D digital twin', detail: 'State-driven port, cameras, layers, inspection, 2D fallback.', state: 'done' },
   { phase: 'Phase 3', title: 'Command centre', detail: 'KPI band, charts, alerts, activity and allocation feed.', state: 'done' },
   { phase: 'Phase 4', title: 'Workflows', detail: 'Ships & docks, resource rosters, container tracking, shed dispatch.', state: 'done' },
-  { phase: 'Phase 5', title: 'Intelligence', detail: 'Weighted allocation, explain-why, Tune the Brain.', state: 'planned' },
-  { phase: 'Phase 6', title: 'Recovery', detail: 'What-if lab, reallocation, delay ripple.', state: 'planned' },
-  { phase: 'Phase 7', title: 'Proof & polish', detail: 'Race view, analytics, judge mode, guided tour.', state: 'planned' },
+  { phase: 'Phase 5', title: 'Intelligence', detail: 'Weighted allocation, explain-why, weight tuning.', state: 'done' },
+  { phase: 'Phase 6', title: 'Recovery', detail: 'What-if lab, reallocation, delay ripple.', state: 'done' },
+  { phase: 'Phase 7', title: 'Full-stack & proof', detail: 'Race view, multi-seed evaluation, FastAPI/SimPy backend.', state: 'done' },
 ]
 
 const FADE = {
@@ -542,7 +542,7 @@ export default function LandingPage() {
                 Shipped phases, not screenshots of them.
               </h2>
             </div>
-            <Chip>v0.4.0 · Phase 4 of 7</Chip>
+            <Chip>v1.0.0 · Full-Stack Ready</Chip>
           </motion.div>
 
           <div className="mt-8 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -634,15 +634,15 @@ export default function LandingPage() {
                   <li><Link to="/command-center" className="hover:text-ink">Command centre</Link></li>
                   <li><Link to="/operations" className="hover:text-ink">Operations</Link></li>
                   <li><Link to="/digital-twin" className="hover:text-ink">Digital twin</Link></li>
-                  <li className="text-muted/50">Race view · Phase 7</li>
+                  <li><Link to="/intelligence/what-if" className="hover:text-ink">Race view</Link></li>
                 </ul>
               </div>
               <div>
                 <SectionLabel>Engine</SectionLabel>
                 <ul className="mt-2 space-y-1.5 text-[11px] text-muted">
-                  <li>React · TypeScript · Vite</li>
-                  <li>Three.js · React Three Fiber</li>
-                  <li>Zustand · Framer Motion</li>
+                  <li>React · Three.js · Zustand</li>
+                  <li>FastAPI · SimPy · SQLite</li>
+                  <li>WebSockets · TypeScript</li>
                   <li>Seeded scenario engine</li>
                 </ul>
               </div>
@@ -650,10 +650,10 @@ export default function LandingPage() {
                 <SectionLabel>Status</SectionLabel>
                 <ul className="mt-2 space-y-1.5 text-[11px] text-muted">
                   <li className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-positive" /> Phases 1–4 complete
+                    <span className="h-1.5 w-1.5 rounded-full bg-positive" /> Phases 1–7 complete
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber" /> Phase 5 next
+                    <span className="h-1.5 w-1.5 rounded-full bg-positive" /> Backend integrated
                   </li>
                   <li className="text-muted/50">Simulated data only</li>
                 </ul>

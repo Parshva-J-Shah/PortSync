@@ -165,7 +165,11 @@ class ReportExportService:
                     "operational_status": r.operational_status,
                     "detected_at": r.detected_at,
                     "detected_clock": format_sim_clock(r.detected_at),
-                    "resolved_at": r.resolved_at if r.resolved_at is not None else "",
+                    "resolved_at": (
+                        getattr(r, "resolved_at", None)
+                        if getattr(r, "resolved_at", None) is not None
+                        else ""
+                    ),
                     "estimated_delay_min": r.estimated_delay_min,
                     "description": r.description,
                     "source": r.source,

@@ -6,6 +6,7 @@ import { cranePose, craneTone } from '@/simulation/model'
 import { simClock } from '@/simulation/loop'
 import { LAYOUT } from '@/simulation/layout'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { PALETTE } from '@/digital-twin/palette'
 
 const BOOM_Y = LAYOUT.boomY
@@ -51,21 +52,37 @@ function GantryCraneBase({ crane, selected, mode }: CraneProps) {
       crane.status === 'Failed' ? 0.32 : crane.status === 'Maintenance' ? 0.16 : 0
   }, [crane.status])
 
-  useFrame(() => {
-    const pose = cranePose(crane, simClock.t, crane.status === 'Working')
-    const cable = Math.max(0.6, BOOM_Y - pose.spreaderY)
+  const poseInit = useRef(false)
 
-    if (trolley.current) trolley.current.position.z = pose.trolleyZ
+  useFrame((_, delta) => {
+    const backend = useBackendStore.getState()
+    const running = usePortStore.getState().mode === 'running'
+    const cp = backend.appMode !== 'demo' ? backend.poses?.cranes.find((c) => c.id === crane.id) : undefined
+    const target = cp
+      ? { trolleyZ: cp.trolleyZ, spreaderY: cp.spreaderY, carrying: cp.carrying }
+      : cranePose(crane, simClock.t, crane.status === 'Working')
+
+    let nextZ = target.trolleyZ
+    let nextY = target.spreaderY
+    if (cp && running && backend.appMode === 'connected' && poseInit.current && trolley.current && spreader.current) {
+      const alpha = Math.min(1, delta * 12)
+      nextZ = trolley.current.position.z + (target.trolleyZ - trolley.current.position.z) * alpha
+      nextY = spreader.current.position.y + (target.spreaderY - spreader.current.position.y) * alpha
+    }
+    poseInit.current = true
+    const cable = Math.max(0.6, BOOM_Y - nextY)
+
+    if (trolley.current) trolley.current.position.z = nextZ
     if (spreader.current) {
-      spreader.current.position.z = pose.trolleyZ
-      spreader.current.position.y = pose.spreaderY
+      spreader.current.position.z = nextZ
+      spreader.current.position.y = nextY
     }
     if (cables.current) {
-      cables.current.position.z = pose.trolleyZ
+      cables.current.position.z = nextZ
       cables.current.position.y = BOOM_Y - cable / 2
       cables.current.scale.y = cable
     }
-    if (load.current) load.current.visible = pose.carrying
+    if (load.current) load.current.visible = target.carrying
     if (beacon.current) {
       const blink = crane.status === 'Failed' || crane.status === 'Maintenance'
       beacon.current.opacity = blink ? (Math.sin(performance.now() / 220) > 0 ? 1 : 0.15) : 1
@@ -228,6 +245,7 @@ export const GantryCrane = memo(GantryCraneBase, (a, b) => {
     a.crane.health === b.crane.health &&
     a.crane.assignedShipId === b.crane.assignedShipId &&
     a.crane.x === b.crane.x &&
+    a.crane.berthId === b.crane.berthId &&
     a.selected === b.selected &&
     a.mode === b.mode
   )

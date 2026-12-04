@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Pause, Play, RotateCcw, Sun, Moon, Gauge, Check } from 'lucide-react'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { resetSimulation } from '@/simulation/loop'
 import { formatSimClock } from '@/utils/format'
 import { Button, IconButton, Segmented, Popover } from '@/components/ui/Primitives'
@@ -34,6 +35,8 @@ export function SimulationClock({ compact = false }: { compact?: boolean }) {
 
 export function ResetButton({ size = 'md', withLabel = false }: { size?: 'sm' | 'md'; withLabel?: boolean }) {
   const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const appMode = useBackendStore((s) => s.appMode)
   return (
     <Popover
       width={260}
@@ -58,25 +61,41 @@ export function ResetButton({ size = 'md', withLabel = false }: { size?: 'sm' | 
     >
       {({ close }) => (
         <div className="p-3.5">
-          <p className="text-[12.5px] font-medium text-ink">Reset the simulation?</p>
+          <p className="text-[12.5px] font-medium text-ink">
+            {appMode === 'connected' ? 'Reset backend simulation?' : 'Reset the simulation?'}
+          </p>
           <p className="mt-1 text-[11px] leading-relaxed text-muted">
-            All vessels, vehicles and events return to the seeded starting frame at 06:00. This cannot be undone.
+            {appMode === 'connected'
+              ? 'Resets the backend SimPy clock to 06:00 and clears session decisions and disruption history.'
+              : 'All vessels, vehicles and events return to the seeded starting frame at 06:00. This cannot be undone.'}
           </p>
           <div className="mt-3 flex items-center justify-end gap-2">
-            <Button size="xs" variant="ghost" onClick={close}>
+            <Button size="xs" variant="ghost" onClick={close} disabled={busy}>
               Cancel
             </Button>
             <Button
               size="xs"
               variant="danger"
               icon={RotateCcw}
-              onClick={() => {
-                resetSimulation()
-                close()
-                setConfirmed(true)
+              disabled={busy}
+              onClick={async () => {
+                if (appMode === 'connected') {
+                  setBusy(true)
+                  try {
+                    await useBackendStore.getState().resetBackend()
+                    close()
+                    setConfirmed(true)
+                  } finally {
+                    setBusy(false)
+                  }
+                } else {
+                  resetSimulation()
+                  close()
+                  setConfirmed(true)
+                }
               }}
             >
-              Reset demo
+              {busy ? 'Resetting…' : appMode === 'connected' ? 'Reset backend' : 'Reset demo'}
             </Button>
           </div>
           {confirmed ? (
@@ -97,6 +116,35 @@ export function SimulationControls({ withClock = true }: { withClock?: boolean }
   const toggleRun = usePortStore((s) => s.toggleRun)
   const setSpeed = usePortStore((s) => s.setSpeed)
   const setEnv = usePortStore((s) => s.setEnv)
+  const appMode = useBackendStore((s) => s.appMode)
+  const sendControl = useBackendStore((s) => s.sendControl)
+  const [busy, setBusy] = useState(false)
+
+  const handleToggleRun = async () => {
+    if (appMode === 'connected') {
+      setBusy(true)
+      try {
+        await sendControl(mode === 'running' ? 'pause' : 'resume')
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    if (appMode === 'demo') toggleRun()
+  }
+
+  const handleSpeed = async (nextSpeed: number) => {
+    if (appMode === 'connected') {
+      setBusy(true)
+      try {
+        await sendControl('speed', nextSpeed)
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    if (appMode === 'demo') setSpeed(nextSpeed)
+  }
 
   return (
     <div className="flex items-center gap-1.5">
@@ -104,7 +152,8 @@ export function SimulationControls({ withClock = true }: { withClock?: boolean }
         size="sm"
         variant={mode === 'running' ? 'secondary' : 'primary'}
         icon={mode === 'running' ? Pause : Play}
-        onClick={toggleRun}
+        onClick={() => void handleToggleRun()}
+        disabled={busy || appMode === 'connection_lost'}
         className="min-w-[86px]"
       >
         {mode === 'running' ? 'Pause' : 'Resume'}
@@ -113,7 +162,7 @@ export function SimulationControls({ withClock = true }: { withClock?: boolean }
       <div className="hidden items-center gap-1.5 sm:flex">
         <Segmented
           value={speed}
-          onChange={setSpeed}
+          onChange={(v) => void handleSpeed(v)}
           options={[
             { value: 1, label: '1×', title: 'Real demonstration pace' },
             { value: 2, label: '2×', title: 'Double simulated speed' },

@@ -28,8 +28,10 @@ import {
 } from '@/components/ui/Primitives'
 import { SelectField } from '@/components/operations/Shared'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { useAnalyticsStore } from '@/simulation/analytics'
 import { STAGE_LABEL, useIntelligenceStore } from '@/store/useIntelligenceStore'
+import { ConnectedRecoveryWorkspace } from './ConnectedRecoveryWorkspace'
 import { computeKpis, type SimSnapshot } from '@/simulation/kpis'
 import {
   DISRUPTIONS,
@@ -62,6 +64,12 @@ type Flash = { tone: 'positive' | 'critical'; message: string } | null
 const STAGES = ['detected', 'analyzed', 'recommended', 'approved', 'executed', 'stabilized'] as const
 
 export function RecoveryWorkspace() {
+  const appMode = useBackendStore((s) => s.appMode)
+  if (appMode === 'connected') return <ConnectedRecoveryWorkspace />
+  return <LocalRecoveryWorkspace />
+}
+
+function LocalRecoveryWorkspace() {
   const simTime = usePortStore((s) => s.simTime)
   const ships = usePortStore((s) => s.ships)
   const berths = usePortStore((s) => s.berths)

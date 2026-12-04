@@ -7,6 +7,7 @@ import { RecoveryWorkspace } from '@/components/intelligence/RecoveryWorkspace'
 import { WhatIfWorkspace } from '@/components/intelligence/WhatIfWorkspace'
 import { decisionSummary, useIntelligenceStore } from '@/store/useIntelligenceStore'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { cn } from '@/utils/math'
 
 const TABS = [
@@ -24,10 +25,31 @@ export default function IntelligencePage() {
 
   const decisions = useIntelligenceStore((s) => s.decisions)
   const disruption = useIntelligenceStore((s) => s.disruption)
-  const summary = decisionSummary(decisions)
+  const localSummary = decisionSummary(decisions)
+
+  const appMode = useBackendStore((s) => s.appMode)
+  const isConnected = appMode === 'connected'
+  const allocationHistory = useBackendStore((s) => s.allocationHistory)
+  const recoveryHistory = useBackendStore((s) => s.recoveryHistory)
+  const backendDisruptions = useBackendStore((s) => s.disruptions)
 
   const cranes = usePortStore((s) => s.cranes)
   const failed = cranes.filter((crane) => crane.status === 'Failed').length
+
+  const summary = isConnected
+    ? {
+        committed:
+          (allocationHistory?.history.filter((h) => h.outcome === 'committed').length ?? 0) +
+          recoveryHistory.filter((r) => r.executed).length,
+        advisory: recoveryHistory.filter((r) => !r.executed).length,
+        rejected: allocationHistory?.history.filter((h) => h.outcome === 'rejected').length ?? 0,
+      }
+    : localSummary
+  const activeDisruptionCount = isConnected
+    ? backendDisruptions.filter((d) => d.operationalStatus !== 'resolved').length
+    : disruption
+      ? 1
+      : 0
 
   return (
     <div className="h-full overflow-y-auto overflow-x-hidden scroll-thin">
@@ -67,11 +89,11 @@ export default function IntelligencePage() {
                 <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">Rejected</div>
               </div>
               <div className="leading-none">
-                <div className={cn('font-mono text-[11px]', disruption ? 'text-amber' : 'text-ink')}>
-                  {disruption ? '1' : failed ? String(failed) : '0'}
+                <div className={cn('font-mono text-[11px]', activeDisruptionCount > 0 ? 'text-amber' : 'text-ink')}>
+                  {activeDisruptionCount > 0 ? String(activeDisruptionCount) : failed ? String(failed) : '0'}
                 </div>
                 <div className="mt-0.5 text-[8px] uppercase tracking-[0.16em] text-muted/60">
-                  {disruption ? 'Disruption' : 'Failures'}
+                  {activeDisruptionCount > 0 ? 'Disruptions' : 'Failures'}
                 </div>
               </div>
             </div>

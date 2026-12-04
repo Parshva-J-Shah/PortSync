@@ -6,6 +6,7 @@ import { truckPose, truckTone } from '@/simulation/model'
 import { simClock } from '@/simulation/loop'
 import { LAYOUT } from '@/simulation/layout'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { PALETTE } from '@/digital-twin/palette'
 
 const TONE_HEX = {
@@ -35,16 +36,47 @@ function TruckUnit({ truck, selected }: { truck: Truck; selected: boolean }) {
     [],
   )
 
-  useFrame(() => {
+  const poseInit = useRef(false)
+
+  useFrame((_, delta) => {
     if (!group.current) return
-    if (truck.maintenance) {
+    const backend = useBackendStore.getState()
+    const running = usePortStore.getState().mode === 'running'
+    const tp = backend.appMode !== 'demo' ? backend.poses?.trucks.find((t) => t.id === truck.id) : undefined
+
+    if (!tp && truck.maintenance) {
       group.current.position.set(-238, LAYOUT.quayY, 214)
       group.current.rotation.y = -0.4
+      poseInit.current = true
       return
     }
-    const pose = truckPose(truck, simClock.t)
-    group.current.position.set(pose.x, LAYOUT.quayY + 0.05, pose.z)
-    group.current.rotation.y = pose.heading
+
+    const pose = tp
+      ? { x: tp.position.x, z: tp.position.z, heading: tp.heading }
+      : truckPose(truck, simClock.t)
+
+    if (!tp || !running || backend.appMode === 'connection_lost' || !poseInit.current) {
+      group.current.position.set(pose.x, LAYOUT.quayY + 0.05, pose.z)
+      group.current.rotation.y = pose.heading
+      poseInit.current = true
+    } else {
+      const dx = pose.x - group.current.position.x
+      const dz = pose.z - group.current.position.z
+      if (dx * dx + dz * dz > 1225) {
+        group.current.position.set(pose.x, LAYOUT.quayY + 0.05, pose.z)
+        group.current.rotation.y = pose.heading
+      } else {
+        const alpha = Math.min(1, delta * 12)
+        group.current.position.set(
+          group.current.position.x + dx * alpha,
+          LAYOUT.quayY + 0.05,
+          group.current.position.z + dz * alpha,
+        )
+        let dHead = ((pose.heading - group.current.rotation.y + Math.PI) % (Math.PI * 2)) - Math.PI
+        if (dHead < -Math.PI) dHead += Math.PI * 2
+        group.current.rotation.y += dHead * alpha
+      }
+    }
 
     if (beacon.current) {
       const blink = truck.status === 'Loading' ? Math.sin(performance.now() / 260) > 0 : true
@@ -130,6 +162,8 @@ const TruckMemo = memo(TruckUnit, (a, b) => {
     a.truck.status === b.truck.status &&
     a.truck.fuel === b.truck.fuel &&
     a.truck.maintenance === b.truck.maintenance &&
+    a.truck.driverId === b.truck.driverId &&
+    a.truck.currentJob === b.truck.currentJob &&
     a.selected === b.selected
   )
 })

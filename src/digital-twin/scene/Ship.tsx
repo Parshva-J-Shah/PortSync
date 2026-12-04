@@ -6,6 +6,7 @@ import type { Ship as ShipModel } from '@/types'
 import { shipPose, shipTone, type Tone } from '@/simulation/model'
 import { simClock } from '@/simulation/loop'
 import { usePortStore } from '@/store/usePortStore'
+import { useBackendStore } from '@/store/useBackendStore'
 import { PALETTE } from '@/digital-twin/palette'
 import { mulberry32 } from '@/simulation/rng'
 import { cn } from '@/utils/math'
@@ -103,16 +104,46 @@ function ShipBase({ ship, selected, showLabel, mode }: ShipProps) {
     if (instanced.current.instanceColor) instanced.current.instanceColor.needsUpdate = true
   }, [deckContainers])
 
-  // Deterministic motion — sits at 0 when the simulation is paused.
-  useFrame(() => {
+  const poseInit = useRef(false)
+
+  // Deterministic motion in demo mode; authoritative backend poses with bounded smoothing when connected.
+  useFrame((_, delta) => {
     if (!group.current) return
     const t = simClock.t
-    const pose = shipPose(ship, t)
+    const backend = useBackendStore.getState()
+    const running = usePortStore.getState().mode === 'running'
+    const bp = backend.appMode !== 'demo' ? backend.poses?.ships.find((s) => s.id === ship.id) : undefined
+
+    const targetX = bp ? bp.position.x : shipPose(ship, t).x
+    const targetZ = bp ? bp.position.z : shipPose(ship, t).z
+    const targetHeading = bp ? bp.heading : shipPose(ship, t).heading
+
     const inWater =
-      pose.z < -4 && (ship.status === 'Approaching' || ship.status === 'Delayed' || ship.status === 'Scheduled' || ship.status === 'Completed')
+      targetZ < -4 && (ship.status === 'Approaching' || ship.status === 'Delayed' || ship.status === 'Scheduled' || ship.status === 'Completed')
     const bob = inWater ? Math.sin(t * 0.5 + ship.loa) * 0.16 : Math.sin(t * 0.32 + ship.loa) * 0.05
-    group.current.position.set(pose.x, bob, pose.z)
-    group.current.rotation.y = pose.heading
+
+    if (!bp || !running || backend.appMode === 'connection_lost' || !poseInit.current) {
+      group.current.position.set(targetX, bob, targetZ)
+      group.current.rotation.y = targetHeading
+      poseInit.current = true
+    } else {
+      const dx = targetX - group.current.position.x
+      const dz = targetZ - group.current.position.z
+      if (dx * dx + dz * dz > 1225) {
+        group.current.position.set(targetX, bob, targetZ)
+        group.current.rotation.y = targetHeading
+      } else {
+        const alpha = Math.min(1, delta * 10)
+        group.current.position.set(
+          group.current.position.x + dx * alpha,
+          bob,
+          group.current.position.z + dz * alpha,
+        )
+        let dHead = ((targetHeading - group.current.rotation.y + Math.PI) % (Math.PI * 2)) - Math.PI
+        if (dHead < -Math.PI) dHead += Math.PI * 2
+        group.current.rotation.y += dHead * alpha
+      }
+    }
     group.current.rotation.z = inWater ? Math.sin(t * 0.42 + ship.loa) * 0.006 : 0
   })
 
@@ -242,6 +273,10 @@ export const Ship = memo(ShipBase, (a, b) => {
     a.ship.berthId === b.ship.berthId &&
     a.ship.delayed === b.ship.delayed &&
     a.ship.loa === b.ship.loa &&
+    a.ship.departedAt === b.ship.departedAt &&
+    a.ship.holdAt === b.ship.holdAt &&
+    a.ship.resumeAt === b.ship.resumeAt &&
+    a.ship.delayMin === b.ship.delayMin &&
     a.selected === b.selected &&
     a.showLabel === b.showLabel &&
     a.mode === b.mode
