@@ -140,3 +140,95 @@ class SimulationRepository:
                 (session_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def save_allocation_decision(
+        self,
+        *,
+        session_id: str,
+        decision_id: str,
+        recommendation_id: str | None,
+        resource_kind: str,
+        target_id: str,
+        resource_id: str,
+        task_label: str,
+        outcome: str,
+        total_score: float,
+        explanation: str,
+        rejected_reason: str | None,
+        sim_time: float,
+    ) -> None:
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO allocation_decisions (
+                    id, session_id, recommendation_id, resource_kind, target_id,
+                    resource_id, task_label, outcome, total_score, explanation,
+                    rejected_reason, sim_time, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SIMULATED');
+                """,
+                (
+                    decision_id,
+                    session_id,
+                    recommendation_id,
+                    resource_kind,
+                    target_id,
+                    resource_id,
+                    task_label,
+                    outcome,
+                    total_score,
+                    explanation,
+                    rejected_reason,
+                    sim_time,
+                ),
+            )
+
+    def list_allocation_decisions(
+        self,
+        session_id: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, recommendation_id, resource_kind, target_id, resource_id,
+                       task_label, outcome, total_score, explanation, rejected_reason,
+                       sim_time, source
+                FROM allocation_decisions
+                WHERE session_id = ?
+                ORDER BY seq DESC
+                LIMIT ?;
+                """,
+                (session_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_allocation_decisions(self, session_id: str) -> None:
+        with self.db.session() as conn:
+            conn.execute(
+                "DELETE FROM allocation_decisions WHERE session_id = ?;",
+                (session_id,),
+            )
+
+    def save_weights(self, session_id: str, weights_payload: dict[str, Any]) -> None:
+        serialized = json.dumps(weights_payload, separators=(",", ":"))
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO allocation_weights (session_id, weights_json)
+                VALUES (?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    weights_json = excluded.weights_json,
+                    updated_at = datetime('now');
+                """,
+                (session_id, serialized),
+            )
+
+    def get_weights(self, session_id: str) -> dict[str, Any] | None:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT weights_json FROM allocation_weights WHERE session_id = ?;",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["weights_json"])

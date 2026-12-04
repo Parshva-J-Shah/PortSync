@@ -49,6 +49,35 @@ CREATE TABLE IF NOT EXISTS simulation_snapshots (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS allocation_decisions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    recommendation_id TEXT,
+    resource_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    task_label TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    total_score REAL NOT NULL,
+    explanation TEXT NOT NULL,
+    rejected_reason TEXT,
+    sim_time REAL NOT NULL,
+    source TEXT NOT NULL DEFAULT 'SIMULATED',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_allocation_decisions_session
+    ON allocation_decisions (session_id, seq DESC);
+
+CREATE TABLE IF NOT EXISTS allocation_weights (
+    session_id TEXT PRIMARY KEY,
+    weights_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (session_id) REFERENCES simulation_sessions(id) ON DELETE CASCADE
+);
 """
 
 

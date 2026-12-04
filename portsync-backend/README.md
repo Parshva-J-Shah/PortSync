@@ -1,25 +1,32 @@
 # PortSync Backend
 
-FastAPI + SimPy + Pydantic v2 + SQLite backend foundation for **PortSync — The Self-Healing Port Intelligence System**.
+FastAPI + SimPy + Pydantic v2 + SQLite backend for **PortSync — The Self-Healing Port Intelligence System**.
 
-> **Simulation Disclaimer:** All port entities, schedules, metrics, and events served by this backend are **SIMULATED** (`source: "SIMULATED"`). No live AIS, GPS, RFID, or terminal operating system feeds are connected.
+> **Simulation Disclaimer:** All port entities, schedules, allocation scores, metrics, and events served by this backend are **SIMULATED** (`source: "SIMULATED"`). No live AIS, GPS, RFID, or terminal operating system feeds are connected.
 
 ---
 
-## Stage 2 Scope (Current Foundation)
+## Implemented Stages
 
-Implemented in Stage 2:
-- FastAPI application with OpenAPI documentation at `/docs`.
-- Configuration management via `pydantic-settings` (`PORTSYNC_*` environment variables).
-- Pydantic v2 domain schemas matching the frontend TypeScript contracts in `../src/types/index.ts` (camelCase JSON serialization, preserving nullable vs. omitted optional fields).
-- SQLite persistence (`portsync.db`, WAL mode) storing session metadata, event history, and checkpoint snapshots.
-- Deterministic seeded scenario (`seed = 20260214`, matching `mulberry32` in Python) and SimPy-backed `PortSimulationEngine`.
-- Versioned `/api/v1/` REST endpoints and WebSocket live snapshot stream (`/api/v1/ws/simulation`).
-- CORS configured for the Vite frontend dev origin (`http://127.0.0.1:5173`, `http://localhost:5173`).
+### Stage 2 — Backend Foundation
+- FastAPI application with OpenAPI docs at `/docs`.
+- Configuration via `pydantic-settings` (`PORTSYNC_*` env vars) and CORS for `http://127.0.0.1:5173` / `http://localhost:5173`.
+- Pydantic v2 schemas (`camelCase` JSON matching `../src/types/index.ts`).
+- SQLite persistence (`portsync.db`, WAL mode) for sessions, events, snapshots, allocation decisions, and tuned weights.
+- Deterministic seeded scenario (`seed = 20260214`) + Python `mulberry32` + SimPy `PortSimulationEngine`.
+- Live WebSocket snapshot stream at `/api/v1/ws/simulation`.
+
+### Stage 3 — Phase 5: Intelligent Constraint-Aware Allocation
+- Explainable **constraint-aware weighted heuristic** engine (0–100 normalized score; does **not** claim global optimality):
+  - Ship-to-berth allocation (92% usable quay length, draft/depth, occupancy & 20-min window buffer, wait estimate).
+  - Crane-to-ship assignment (berth compatibility, Failed/Maintenance exclusion, no duplicate simultaneous assignment, target crane count).
+  - Tractor-to-job & driver-to-tractor allocation (maintenance exclusion, 20% fuel safety floor, `On Duty` driver checks, no duplicate tractor/driver assignment, automatic driver release when tractor enters maintenance).
+  - Container-to-warehouse allocation (capacity overflow prevention including pending inbound TEU, reefer plug compatibility, congestion threshold headroom).
+  - Dispatch & rail capacity awareness (`TR-204` wagon slot checks vs road gate tractor availability).
+- Side-effect-free preview, stale recommendation revalidation (`409 Conflict`), configurable scoring weights, SQLite decision audit history, and live WebSocket broadcast on commit.
 
 Not yet implemented (scheduled in later stages):
-- Phase 5: Explainable weighted allocation engine (Stage 3–4).
-- Phase 6: Disruption injection, Delay Ripple, automatic replanning, What-If Lab, and Race View (Stage 5).
+- Phase 6: Disruption injection, Delay Ripple, automatic replanning, What-If Lab, and Race View (Stage 5+).
 - Frontend integration and Phase 7 evaluation endpoints (Stages 6–10).
 
 ---
@@ -33,22 +40,22 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
-*(Or without editable install: `pip install fastapi "uvicorn[standard]" "pydantic>=2.7" pydantic-settings simpy numpy websockets pytest pytest-asyncio httpx ruff`)*
+*(Or directly: `pip install fastapi "uvicorn[standard]" "pydantic>=2.7" pydantic-settings simpy numpy websockets pytest pytest-asyncio httpx ruff`)*
 
 ---
 
 ## Run Commands
 
-Start the development server:
+Start the server:
 
 ```powershell
 cd portsync-backend
 .\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Interactive API docs and health check:
+Interactive docs & health:
 - Swagger UI: `http://127.0.0.1:8000/docs`
-- Health endpoint: `http://127.0.0.1:8000/api/v1/health`
+- Health check: `http://127.0.0.1:8000/api/v1/health`
 
 Run automated tests and linting:
 
@@ -60,36 +67,23 @@ cd portsync-backend
 
 ---
 
-## Available Stage 2 Endpoints
+## Available Endpoints (`/api/v1`)
 
 | Method / Protocol | Path | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/health` | Service, SQLite database, clock, and simulation metadata (`source: "SIMULATED"`). |
-| `GET` | `/health` | Root health alias returning the same payload. |
-| `GET` | `/api/v1/simulation/state` | Complete `SimulationState` snapshot matching frontend `src/types/index.ts`. |
-| `POST` | `/api/v1/simulation/control` | Control simulation: `action` in `start \| play \| pause \| resume \| speed \| step`, `speed` in `0.5 \| 1 \| 2 \| 4`. |
-| `POST` | `/api/v1/simulation/reset` | Reset simulation clock to `t = 0` and rebuild deterministic seeded scenario. |
-| `GET` | `/api/v1/simulation/events` | Current simulation `PortEvent` log. |
-| `GET` | `/api/v1/resources` | Current ships, berths, cranes, trucks, drivers, containers, warehouses, and train. |
-| `WS` | `/api/v1/ws/simulation` | Streams `{"type": "snapshot", "source": "SIMULATED", "data": SimulationState}` and accepts `ping`, `get_state`, `control`. |
-
----
-
-## Architecture Overview
-
-```text
-portsync-backend/
-├─ pyproject.toml
-├─ README.md
-├─ app/
-│  ├─ config.py            # Runtime settings (CORS, seed, DB path, tick interval)
-│  ├─ main.py              # FastAPI app factory, lifespan, CORS, error envelope
-│  ├─ runtime.py           # Async lock coordinator: SimPy engine + SQLite + WS broadcaster
-│  ├─ schemas/             # Pydantic v2 camelCase models mirroring ../src/types/index.ts
-│  ├─ db/                  # SQLite WAL initialization and repository persistence
-│  ├─ simulation/          # Python mulberry32 PRNG, layout, seeded scenario, SimPy engine
-│  └─ api/
-│     ├─ ws.py             # WebSocket ConnectionManager & /ws/simulation
-│     └─ v1/               # Versioned /api/v1 routers (health, simulation, resources)
-└─ tests/                  # Pytest unit, API, determinism, SQLite, and WebSocket tests
-```
+| `GET` | `/api/v1/health` | Service, SQLite, clock, and simulation metadata (`source: "SIMULATED"`). |
+| `GET` | `/api/v1/simulation/state` | Full `SimulationState` snapshot. |
+| `POST` | `/api/v1/simulation/control` | Playback & stepping (`start\|play\|pause\|resume\|speed\|step`, speeds `0.5\|1\|2\|4`). |
+| `POST` | `/api/v1/simulation/reset` | Reset clock to `t = 0` and restore initial seeded state & allocations. |
+| `GET` | `/api/v1/simulation/events` | Current `PortEvent` log. |
+| `GET` | `/api/v1/resources` | Current entity collections. |
+| `POST` | `/api/v1/resources/trucks/{truckId}/maintenance` | Toggle tractor maintenance (releases driver when entering maintenance). |
+| `POST` | `/api/v1/resources/trucks/{truckId}/release-driver` | Release tractor's driver seat back to On Duty pool. |
+| `POST` | `/api/v1/resources/cranes/{craneId}/maintenance` | Toggle crane maintenance (rejects failed cranes). |
+| `GET` | `/api/v1/allocations` | Current allocation overview across all resource classes. |
+| `GET` | `/api/v1/allocations/recommendations` | Coordinated side-effect-free recommendations. |
+| `POST` | `/api/v1/allocations/preview` | Preview scored candidates & explanations without mutating state. |
+| `POST` | `/api/v1/allocations/commit` | Revalidate constraints & commit feasible assignments (`409` on conflict/stale). |
+| `GET` | `/api/v1/allocations/history` | Persisted committed and rejected allocation decision audit trail. |
+| `GET` / `PUT` | `/api/v1/allocations/weights` | Inspect or update configurable scoring weights. |
+| `WS` | `/api/v1/ws/simulation` | Streams live `SimulationState` snapshots (`source: "SIMULATED"`). |

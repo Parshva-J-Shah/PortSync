@@ -14,6 +14,8 @@ from app.schemas.entities import (
     ContainerStatus,
     Crane,
     CraneStatus,
+    EventCategory,
+    EventSeverity,
     PortEvent,
     Ship,
     ShipStatus,
@@ -87,12 +89,17 @@ def container_teu(container: Container) -> int:
     return 1 if container.iso.startswith("2") else 2
 
 
-def derive_entities(bundle: ScenarioBundle, t: float) -> ScenarioBundle:
+def derive_entities(
+    bundle: ScenarioBundle,
+    t: float,
+    committed_crane_ship: dict[str, str] | None = None,
+) -> ScenarioBundle:
     """Pure derivation of entity statuses and warehouse occupancy at simulation time t."""
     ships = [
         ship.model_copy(update={"status": ship_status_at(ship, t)})
         for ship in bundle.ships
     ]
+    ships_by_id = {s.id: s for s in ships}
 
     berths: list[Berth] = []
     for berth in bundle.berths:
@@ -116,29 +123,38 @@ def derive_entities(bundle: ScenarioBundle, t: float) -> ScenarioBundle:
         )
 
     cranes: list[Crane] = []
+    committed = committed_crane_ship or {}
     for crane in bundle.cranes:
-        candidates = sorted(
-            (
-                s
-                for s in ships
-                if s.berth_id == crane.berth_id and s.status in ACTIVE_BERTH_STATUSES
-            ),
-            key=lambda s: s.berthed_at,
-            reverse=True,
-        )
-        ship = candidates[0] if candidates else None
+        assigned_ship_id: str | None = None
         status: CraneStatus = "Idle"
         if crane.failed:
             status = "Failed"
         elif crane.maintenance:
             status = "Maintenance"
-        elif ship is not None and ship.status == "Loading":
-            status = "Working"
+        elif crane.id in committed:
+            ship = ships_by_id.get(committed[crane.id])
+            if ship is not None and ship.status != "Completed":
+                assigned_ship_id = ship.id
+                status = "Working" if ship.status == "Loading" else "Idle"
+        else:
+            candidates = sorted(
+                (
+                    s
+                    for s in ships
+                    if s.berth_id == crane.berth_id and s.status in ACTIVE_BERTH_STATUSES
+                ),
+                key=lambda s: s.berthed_at,
+                reverse=True,
+            )
+            ship = candidates[0] if candidates else None
+            if ship is not None and ship.status == "Loading":
+                status = "Working"
+                assigned_ship_id = ship.id
         cranes.append(
             crane.model_copy(
                 update={
                     "status": status,
-                    "assigned_ship_id": ship.id if status == "Working" and ship else None,
+                    "assigned_ship_id": assigned_ship_id,
                 }
             )
         )
@@ -195,6 +211,9 @@ class PortSimulationEngine:
         self.speed = speed
         self.mode: SimMode = "running"
         self._event_seq = 0
+        self.state_version = 0
+        self.committed_crane_ship: dict[str, str] = {}
+        self.active_truck_jobs: dict[str, dict[str, str]] = {}
         self.env: simpy.Environment
         self.berth_resources: dict[str, simpy.Resource] = {}
         self.bundle: ScenarioBundle
@@ -319,11 +338,14 @@ class PortSimulationEngine:
         if seed is not None:
             self.seed = seed
         self._event_seq = 0
+        self.state_version = 0
+        self.committed_crane_ship = {}
+        self.active_truck_jobs = {}
         self.mode = "running"
         self.speed = settings.default_speed
         self.env = simpy.Environment(initial_time=0.0)
         seeded = build_scenario(seed=self.seed)
-        self.bundle = derive_entities(seeded, 0.0)
+        self.bundle = derive_entities(seeded, 0.0, self.committed_crane_ship)
         self._register_simpy_processes()
         self.events = self._seed_events(self.bundle.ships, self.bundle.cranes)
         return self.snapshot()
@@ -347,12 +369,265 @@ class PortSimulationEngine:
         prev_time = self.sim_time
         target_t = prev_time + dt_minutes
         self.env.run(until=target_t)
-        next_bundle = derive_entities(self.bundle, target_t)
+        next_bundle = derive_entities(self.bundle, target_t, self.committed_crane_ship)
+        # Auto-release crane assignments once a ship completes cargo operations
+        completed_ids = {s.id for s in next_bundle.ships if s.status == "Completed"}
+        for cid, sid in list(self.committed_crane_ship.items()):
+            if sid in completed_ids:
+                self.committed_crane_ship.pop(cid, None)
         new_events = self._collect_transition_events(self.bundle, next_bundle, prev_time, target_t)
         self.bundle = next_bundle
         if new_events:
             self.events = (list(reversed(new_events)) + self.events)[:MAX_EVENTS]
+            self.state_version += 1
         return self.snapshot(), new_events
+
+    def push_event(
+        self,
+        *,
+        category: EventCategory,
+        severity: EventSeverity,
+        title: str,
+        detail: str,
+        entity_id: str | None = None,
+    ) -> PortEvent:
+        ev = PortEvent(
+            id=self._next_event_id(),
+            t=round(self.sim_time, 4),
+            category=category,
+            severity=severity,
+            title=title,
+            detail=detail,
+            entity_id=entity_id,
+        )
+        self.events = [ev, *self.events][:MAX_EVENTS]
+        return ev
+
+    def _refresh_derived(self) -> None:
+        self.bundle = derive_entities(self.bundle, self.sim_time, self.committed_crane_ship)
+        self.state_version += 1
+
+    def assign_ship_berth(self, ship_id: str, berth_id: str) -> None:
+        previous_berth: str | None = None
+        ship_name = ship_id
+        for ship in self.bundle.ships:
+            if ship.id == ship_id:
+                previous_berth = ship.berth_id
+                ship_name = ship.name
+                ship.berth_id = berth_id
+                break
+        self._refresh_derived()
+        if previous_berth and previous_berth != berth_id:
+            self.push_event(
+                category="ship",
+                severity="info",
+                title=f"{ship_name} reassigned from {previous_berth} to {berth_id}",
+                detail=f"Constraint-aware allocator reassigned vessel call to {berth_id}.",
+                entity_id=ship_id,
+            )
+        else:
+            self.push_event(
+                category="ship",
+                severity="success",
+                title=f"{ship_name} allocated to {berth_id}",
+                detail=f"Berth window committed at {berth_id}.",
+                entity_id=ship_id,
+            )
+
+    def assign_crane_ship(self, crane_id: str, ship_id: str) -> None:
+        self.committed_crane_ship[crane_id] = ship_id
+        self._refresh_derived()
+        self.push_event(
+            category="crane",
+            severity="success",
+            title=f"{crane_id} assigned to {ship_id}",
+            detail=f"STS gantry {crane_id} committed to serve vessel {ship_id}.",
+            entity_id=crane_id,
+        )
+
+    def assign_truck_job(
+        self,
+        truck_id: str,
+        task_id: str,
+        target_id: str,
+        task_label: str,
+    ) -> None:
+        self.active_truck_jobs[truck_id] = {
+            "taskId": task_id,
+            "taskLabel": task_label,
+            "targetId": target_id,
+        }
+        driver_id: str | None = None
+        for truck in self.bundle.trucks:
+            if truck.id == truck_id:
+                truck.current_job = task_label
+                driver_id = truck.driver_id
+                break
+        if driver_id:
+            for driver in self.bundle.drivers:
+                if driver.id == driver_id:
+                    driver.task = task_label
+                    break
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="info",
+            title=f"{truck_id} assigned to {target_id}",
+            detail=task_label,
+            entity_id=truck_id,
+        )
+
+    def assign_driver_truck(self, driver_id: str, truck_id: str) -> None:
+        job_label = "Quay transfer loop"
+        for truck in self.bundle.trucks:
+            if truck.id == truck_id:
+                truck.driver_id = driver_id
+                job_label = truck.current_job
+            elif truck.driver_id == driver_id:
+                truck.driver_id = None
+        driver_name = driver_id
+        for driver in self.bundle.drivers:
+            if driver.id == driver_id:
+                driver.assigned_vehicle_id = truck_id
+                driver.task = job_label
+                driver_name = driver.name
+            elif driver.assigned_vehicle_id == truck_id:
+                driver.assigned_vehicle_id = None
+                driver.task = "Awaiting assignment"
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="info",
+            title=f"{driver_name} paired with {truck_id}",
+            detail=f"Driver {driver_id} assigned to tractor {truck_id} ({job_label}).",
+            entity_id=truck_id,
+        )
+
+    def assign_container_warehouse(self, container_id: str, warehouse_id: str) -> None:
+        for container in self.bundle.containers:
+            if container.id == container_id:
+                container.warehouse_id = warehouse_id
+                break
+        self._refresh_derived()
+        self.push_event(
+            category="container",
+            severity="info",
+            title=f"{container_id} allocated to {warehouse_id}",
+            detail=f"Inbound storage plan updated to {warehouse_id}.",
+            entity_id=container_id,
+        )
+
+    def assign_container_dispatch(self, container_id: str, slot_id: str) -> None:
+        if slot_id.startswith("RAIL:"):
+            car_id = slot_id.split(":", 1)[1]
+            for car in self.bundle.train.cars:
+                if car.id == car_id:
+                    car.container_id = container_id
+            for container in self.bundle.containers:
+                if container.id == container_id and not container.yard_bay.startswith("R"):
+                    container.yard_bay = "R-02"
+        self._refresh_derived()
+        self.push_event(
+            category="rail" if slot_id.startswith("RAIL:") else "container",
+            severity="info",
+            title=f"{container_id} scheduled on {slot_id}",
+            detail=f"Outbound dispatch slot {slot_id} committed.",
+            entity_id=container_id,
+        )
+
+    def set_truck_maintenance(self, truck_id: str, maintenance: bool) -> Truck | None:
+        target: Truck | None = None
+        released_driver_id: str | None = None
+        for truck in self.bundle.trucks:
+            if truck.id == truck_id:
+                target = truck
+                released_driver_id = truck.driver_id if maintenance else None
+                truck.maintenance = maintenance
+                if maintenance:
+                    truck.driver_id = None
+                    truck.current_job = "Workshop — scheduled service"
+                    self.active_truck_jobs.pop(truck_id, None)
+                elif truck.current_job == "Workshop — scheduled service":
+                    truck.current_job = "Idle at staging"
+                break
+        if target is None:
+            return None
+        if maintenance and released_driver_id:
+            for driver in self.bundle.drivers:
+                if driver.id == released_driver_id or driver.assigned_vehicle_id == truck_id:
+                    driver.assigned_vehicle_id = None
+                    driver.task = "Awaiting assignment"
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="warning" if maintenance else "success",
+            title=(
+                f"{truck_id} withdrawn for service"
+                if maintenance
+                else f"{truck_id} returned to dispatch pool"
+            ),
+            detail=(
+                "Removed from dispatch pool; driver released back to roster."
+                if maintenance
+                else "Tractor passed service check and re-entered fleet pool."
+            ),
+            entity_id=truck_id,
+        )
+        return next((t for t in self.bundle.trucks if t.id == truck_id), target)
+
+    def release_truck_driver(self, truck_id: str) -> Truck | None:
+        target: Truck | None = None
+        for truck in self.bundle.trucks:
+            if truck.id == truck_id:
+                target = truck
+                truck.driver_id = None
+                break
+        if target is None:
+            return None
+        for driver in self.bundle.drivers:
+            if driver.assigned_vehicle_id == truck_id:
+                driver.assigned_vehicle_id = None
+                driver.task = "Awaiting assignment"
+        self._refresh_derived()
+        self.push_event(
+            category="vehicle",
+            severity="info",
+            title=f"{truck_id} driver seat cleared",
+            detail="Driver released back to the On Duty pool.",
+            entity_id=truck_id,
+        )
+        return next((t for t in self.bundle.trucks if t.id == truck_id), target)
+
+    def set_crane_maintenance(self, crane_id: str, maintenance: bool) -> Crane | None:
+        target: Crane | None = None
+        for crane in self.bundle.cranes:
+            if crane.id == crane_id:
+                if crane.failed:
+                    raise ValueError(f"Crane {crane_id} is Failed and cannot toggle maintenance.")
+                target = crane
+                crane.maintenance = maintenance
+                if maintenance:
+                    self.committed_crane_ship.pop(crane_id, None)
+                break
+        if target is None:
+            return None
+        self._refresh_derived()
+        self.push_event(
+            category="crane",
+            severity="warning" if maintenance else "success",
+            title=(
+                f"{crane_id} entered maintenance"
+                if maintenance
+                else f"{crane_id} returned to service"
+            ),
+            detail=(
+                f"Removed from working pool at {target.berth_id}."
+                if maintenance
+                else f"Released to working pool at {target.berth_id}."
+            ),
+            entity_id=crane_id,
+        )
+        return next((c for c in self.bundle.cranes if c.id == crane_id), target)
 
     def tick_realtime(self, wall_dt_seconds: float) -> tuple[SimulationState, list[PortEvent]]:
         if self.mode != "running":
